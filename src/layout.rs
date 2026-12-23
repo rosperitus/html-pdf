@@ -157,6 +157,7 @@ pub struct Layout {
 /// Lays out the document `width` wide on pages `page_height` tall; pages
 /// follow each other at multiples of `page_height`. Pass `f32::INFINITY` for
 /// one endless page.
+#[cfg(test)]
 pub fn layout(
     dom: &Dom,
     styles: &[Style],
@@ -165,6 +166,25 @@ pub fn layout(
     page_height: f32,
     resolve: Resolve,
 ) -> Layout {
+    layout_from(dom, styles, fonts, width, page_height, 0.0, resolve)
+}
+
+/// [`layout`] with content starting `first_top` down the first page, for a
+/// first page shorter than the others by that much.
+pub fn layout_from(
+    dom: &Dom,
+    styles: &[Style],
+    fonts: &[Font],
+    width: f32,
+    page_height: f32,
+    first_top: f32,
+    resolve: Resolve,
+) -> Layout {
+    let first_top = if page_height.is_finite() {
+        first_top.clamp(0.0, page_height * 0.9)
+    } else {
+        0.0
+    };
     let faces: Vec<_> = fonts
         .iter()
         .map(|f| (f.family.as_str(), f.weight, f.italic))
@@ -181,6 +201,7 @@ pub fn layout(
         image_ids: HashMap::new(),
         ordinal: 0,
         page_h: page_height,
+        first_top,
         width,
         link: None,
         flex_item: None,
@@ -194,12 +215,14 @@ pub fn layout(
         measuring: false,
     };
     let mut flow = Flow {
+        y: first_top,
         page_h: page_height,
+        first_top,
         ..Flow::default()
     };
     cx.children(0, 0.0, width, &mut flow);
     // Boxes without a positioned ancestor, and those inside them.
-    let page = (0.0, 0.0, width, page_height);
+    let page = (0.0, first_top, width, page_height - first_top);
     let mut guard = 0;
     while let Some(p) = cx.pending.pop() {
         guard += 1;
@@ -257,6 +280,8 @@ struct Flow {
     /// Blocks whose top edge waits for the pending margins.
     waiting: Vec<usize>,
     page_h: f32,
+    /// Where content starts on the first page.
+    first_top: f32,
     /// Top and baseline of every line placed so far, in order.
     line_tops: Vec<(f32, f32)>,
 }
@@ -284,11 +309,13 @@ impl Flow {
         if !self.paged() {
             return 0.0;
         }
-        ((y + EPS) / self.page_h).floor() * self.page_h
+        let top = ((y + EPS) / self.page_h).floor() * self.page_h;
+        if top == 0.0 { self.first_top } else { top }
     }
 
     fn next_page(&self, y: f32) -> f32 {
-        self.page_top(y) + self.page_h
+        // The first page's own top does not move where the second starts.
+        ((y + EPS) / self.page_h).floor() * self.page_h + self.page_h
     }
 
     /// Top of the page holding the last point of a box whose bottom is `y`.
@@ -383,6 +410,8 @@ struct Ctx<'a> {
     /// Number of the list item being laid out.
     ordinal: i64,
     page_h: f32,
+    /// Where content starts on the first page.
+    first_top: f32,
     /// Width of the page area.
     width: f32,
     /// The `<a href>` laid out as a block that encloses the current content.
@@ -582,6 +611,7 @@ impl<'a> Ctx<'a> {
         let mut sub = Flow {
             y,
             page_h: if fixed { f32::INFINITY } else { self.page_h },
+            first_top: if fixed { 0.0 } else { self.first_top },
             ..Flow::default()
         };
         let start = self.items.len();
@@ -751,6 +781,7 @@ impl<'a> Ctx<'a> {
         let mut sub = Flow {
             y,
             page_h: flow.page_h,
+            first_top: flow.first_top,
             ..Flow::default()
         };
         let start = self.items.len();

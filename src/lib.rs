@@ -79,12 +79,23 @@ struct Pager {
     next_clip: usize,
     /// Page-area origin on the page: left and top margins.
     offset: (f32, f32),
+    /// Vertical shift of the first page's items.
+    first_dy: f32,
     page_h: f32,
 }
 
 impl Pager {
     fn page(&self, y: f32) -> usize {
         (y / self.page_h).floor().max(0.0) as usize
+    }
+
+    /// Vertical shift from layout to page coordinates on page `p`.
+    fn dy(&self, p: usize) -> f32 {
+        if p == 0 {
+            self.first_dy
+        } else {
+            self.offset.1 - p as f32 * self.page_h
+        }
     }
 
     /// Whether clip `c` covers page `p`; an empty clip covers none.
@@ -114,8 +125,8 @@ impl Pager {
             self.pages.resize_with(p + 1, Vec::new);
             self.clips.resize_with(p + 1, Vec::new);
         }
-        let (ml, mt) = self.offset;
-        let dy = mt - p as f32 * self.page_h;
+        let ml = self.offset.0;
+        let dy = self.dy(p);
         let cuts: Vec<Item> = self.open.iter().map(|(_, c)| self.cut(c, p)).collect();
         let (Some(list), Some(have)) = (self.pages.get_mut(p), self.clips.get_mut(p)) else {
             return Ok(());
@@ -178,6 +189,20 @@ fn page_margin(len: Option<Length>, along: f32) -> Option<f32> {
         Length::Percent(p) => Some(p * along / 100.0),
         Length::Auto => None,
     }
+}
+
+/// Top and bottom margins of the first page: `base`, unless `@page :first`
+/// sets them.
+fn first_margins(rule: &css::PageRule, base: (f32, f32), ph: f32) -> (f32, f32) {
+    rule.selected
+        .iter()
+        .filter(|(side, _)| *side == css::PageSide::First)
+        .fold(base, |(t, b), (_, r)| {
+            (
+                page_margin(r.margin[0], ph).unwrap_or(t),
+                page_margin(r.margin[2], ph).unwrap_or(b),
+            )
+        })
 }
 
 /// Left and right margins of page `index`: `base`, unless an `@page
@@ -244,6 +269,8 @@ struct Paged {
     size: (f32, f32),
     /// Top, right, bottom, left.
     margin: [f32; 4],
+    /// Top and bottom margins of the first page.
+    first_margin: (f32, f32),
 }
 
 fn paginate(html: &str, opts: &Options) -> Result<Paged> {
@@ -261,12 +288,18 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         page_margin(styled.page.margin[i], along).unwrap_or(opts.margin[i])
     });
     let page_h = (ph - mt - mb).max(1.0);
-    let lay = layout::layout(
+    // A first page with its own, larger top or bottom margin has a shorter
+    // page area: its content starts that much further down the first page.
+    // ponytail: a first page taller than the others leaves the extra room unused
+    let (mt0, mb0) = first_margins(&styled.page, (mt, mb), ph);
+    let first_top = (page_h - (ph - mt0 - mb0)).clamp(0.0, page_h * 0.9);
+    let lay = layout::layout_from(
         &dom,
         &styled.styles,
         &opts.fonts,
         (pw - ml - mr).max(0.0),
         page_h,
+        first_top,
         resolve,
     );
 
@@ -278,6 +311,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         open: Vec::new(),
         next_clip: 0,
         offset: (ml, mt),
+        first_dy: mt0 - first_top,
         page_h,
     };
     // Shadow pieces past the last page so far wait to see if content reaches it.
@@ -290,6 +324,10 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                 for p in page(y)..=page(y + h - 0.01) {
                     let top = p as f32 * page_h;
                     let (y0, y1) = (y.max(top), (y + h).min(top + page_h));
+                    // A sliver left by rounding at a page edge would print as zero height.
+                    if y1 - y0 < 0.01 {
+                        continue;
+                    }
                     let mut piece = item.clone();
                     if let Item::Rect { y, h, .. } | Item::Dashed { y, h, .. } = &mut piece {
                         (*y, *h) = (y0, y1 - y0);
@@ -318,6 +356,9 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                     } else {
                         (y + h).min(top + page_h)
                     };
+                    if y1 - y0 < 0.01 {
+                        continue;
+                    }
                     let first = y0 <= y + 0.01;
                     let last = y1 >= y + h - 0.01;
                     let [tl, tr, br, bl] = radii;
@@ -366,9 +407,10 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         }
     }
     for (p, piece) in late {
+        let dy = pager.dy(p);
         if let Some(list) = pager.pages.get_mut(p) {
             // Under everything else on the page.
-            list.insert(0, piece.shifted(ml, mt - p as f32 * page_h));
+            list.insert(0, piece.shifted(ml, dy));
         }
     }
     let mut pages = pager.finish();
@@ -386,8 +428,10 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         .map(|i| i.shifted(ml, mt))
         .collect();
     if !fixed.is_empty() {
-        for page in &mut pages {
-            page.extend(fixed.iter().cloned());
+        for (p, page) in pages.iter_mut().enumerate() {
+            // The first page's area may start lower.
+            let dy = if p == 0 { mt0 - mt } else { 0.0 };
+            page.extend(fixed.iter().map(|i| i.shifted(0.0, dy)));
         }
     }
     // `@page :left` / `:right` / `:first` left margins move the page area.
@@ -406,6 +450,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         styled,
         size: (pw, ph),
         margin: [mt, mr, mb, ml],
+        first_margin: (mt0, mb0),
     })
 }
 
@@ -416,6 +461,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         styled,
         size: (pw, ph),
         margin: [mt, mr, mb, ml],
+        first_margin,
     } = paginate(html, opts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
@@ -476,6 +522,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             };
             // Centered vertically in the top or bottom margin.
             let (asc, desc, _) = f.vmetrics();
+            let (mt, mb) = if index == 0 { first_margin } else { (mt, mb) };
             let center = if b.at < 3 { mt / 2.0 } else { ph - mb / 2.0 };
             let baseline = center + (asc - desc) * s.font_size / 2000.0;
             let run = pdf::Text {
@@ -697,6 +744,41 @@ mod tests {
             _ => None,
         });
         assert_eq!(first, Some([9.0, 9.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn first_page_margins() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let src = "<style>@page { size: 200pt 100pt; margin: 10pt } @page :first { margin: 50pt 10pt 20pt }
+            body { margin: 0; line-height: 20pt } p { margin: 0 }
+            .fix { position: fixed; top: 0 }</style><p>a</p><p>b</p><p>c</p><div class=fix>f</div>";
+        let paged = paginate(src, &opts).unwrap();
+        assert_eq!(paged.first_margin, (50.0, 20.0));
+        let tops = |p: usize| -> Vec<(String, f32)> {
+            paged.pages[p]
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Text { text, y, .. } => Some((text.clone(), *y)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // 30pt of page area on the first page: one 20pt line, starting 50pt down.
+        let first = tops(0);
+        assert_eq!(first.iter().filter(|t| t.0 != "f").count(), 1, "{first:?}");
+        assert!(
+            first.iter().any(|t| t.0 == "a" && t.1 > 50.0 && t.1 < 70.0),
+            "{first:?}"
+        );
+        // Fixed boxes sit at the top of each page's own area.
+        let fixed_y = |p: usize| tops(p).iter().find(|t| t.0 == "f").map(|t| t.1).unwrap();
+        assert!((fixed_y(0) - fixed_y(1) - 40.0).abs() < 0.01);
+        assert!(
+            tops(1)
+                .iter()
+                .any(|t| t.0 == "b" && t.1 > 10.0 && t.1 < 30.0)
+        );
     }
 
     #[test]

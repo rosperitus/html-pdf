@@ -443,6 +443,7 @@ impl Ctx<'_> {
             let mut sub = Flow {
                 y: top,
                 page_h: flow.page_h,
+                first_top: flow.first_top,
                 ..Flow::default()
             };
             let start = self.items.len();

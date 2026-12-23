@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="@page :first with a 40pt top margin leaves the first page 60pt of the 100pt page for three 20pt lines; the next pages keep the full 100pt for five; a break-before on the first block makes no empty page">
+<meta name="pages" content="2">
+<meta name="page-1" content="L1 L2 L3">
+<meta name="page-2" content="L4 L5 L6 L7 L8">
+<style>
+@page { size: 200pt 100pt; margin: 0 }
+@page :first { margin-top: 40pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p { margin: 0 }
+</style>
+<p style="break-before: page">L1</p><p>L2</p><p>L3</p><p>L4</p><p>L5</p><p>L6</p><p>L7</p><p>L8</p>
