@@ -108,9 +108,13 @@ pub enum Item {
 }
 
 impl Item {
-    pub fn shifted(&self, dx: f32, dy: f32) -> Item {
-        let mut item = self.clone();
-        match &mut item {
+    pub fn shifted(mut self, dx: f32, dy: f32) -> Item {
+        self.shift(dx, dy);
+        self
+    }
+
+    pub fn shift(&mut self, dx: f32, dy: f32) {
+        match self {
             Item::Rect { x, y, .. }
             | Item::Round { x, y, .. }
             | Item::Text { x, y, .. }
@@ -124,7 +128,6 @@ impl Item {
             Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
             Item::Unclip => {}
         }
-        item
     }
 
     /// Multiplies the item's opacity by `k`.
@@ -623,7 +626,7 @@ impl<'a> Ctx<'a> {
             let dy = cy + ch - b - bottom;
             if dy.is_finite() {
                 for item in self.items.get_mut(start..).into_iter().flatten() {
-                    *item = item.shifted(0.0, dy);
+                    item.shift(0.0, dy);
                 }
             }
         }
@@ -1242,7 +1245,7 @@ impl<'a> Ctx<'a> {
             let dx = pct(l).or(pct(r).map(|r| -r)).unwrap_or(0.0);
             if dx != 0.0 || dy != 0.0 {
                 for item in self.items.get_mut(deco..).into_iter().flatten() {
-                    *item = item.shifted(dx, dy);
+                    item.shift(dx, dy);
                 }
             }
         }

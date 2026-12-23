@@ -537,12 +537,16 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
         })
         .collect();
     let mut pseudos = Vec::new();
+    let index = RuleIndex::new(&sheet);
+    let mut candidates = Vec::new();
     for (id, node) in dom.nodes.iter().enumerate() {
         // Parents precede children in the arena, so the parent is already styled.
         let parent = node.parent.and_then(|p| styles.get(p)).unwrap_or(&initial);
         let style = match &node.data {
             NodeData::Element(el) => {
-                let s = compute(&tree, id, el, parent, &sheet, ua_rules, root_font_size);
+                index.candidates(el, &mut candidates);
+                let rules = (&sheet, candidates.as_slice(), ua_rules);
+                let s = compute(&tree, id, el, parent, rules, root_font_size);
                 if !pseudo_rules.is_empty() {
                     for which in [PseudoElement::Before, PseudoElement::After] {
                         let rules = (&sheet, pseudo_rules.as_slice());
@@ -568,13 +572,71 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
     }
 }
 
+/// Rules by the id, first class or tag their selectors' subjects need, so
+/// an element is tried only against rules that can match it.
+struct RuleIndex<'a> {
+    ids: HashMap<&'a str, Vec<usize>>,
+    classes: HashMap<&'a str, Vec<usize>>,
+    tags: HashMap<&'a str, Vec<usize>>,
+    /// Rules with a selector that needs none of these.
+    any: Vec<usize>,
+}
+
+impl<'a> RuleIndex<'a> {
+    fn new(sheet: &'a Sheet) -> Self {
+        let mut index = RuleIndex {
+            ids: HashMap::new(),
+            classes: HashMap::new(),
+            tags: HashMap::new(),
+            any: Vec::new(),
+        };
+        for (order, rule) in sheet.rules.iter().enumerate() {
+            for sel in rule.selectors.iter().filter(|s| s.element.is_none()) {
+                let k = sel.parts.last().map(|(_, k)| k);
+                let bucket = if let Some(id) = k.and_then(|k| k.id.as_deref()) {
+                    index.ids.entry(id).or_default()
+                } else if let Some(c) = k.and_then(|k| k.classes.first()) {
+                    index.classes.entry(c).or_default()
+                } else if let Some(t) = k.and_then(|k| k.tag.as_deref()) {
+                    index.tags.entry(t).or_default()
+                } else {
+                    &mut index.any
+                };
+                if bucket.last() != Some(&order) {
+                    bucket.push(order);
+                }
+            }
+        }
+        index
+    }
+
+    /// Rules that may match `el`, in sheet order, into `out`.
+    fn candidates(&self, el: &Element, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.any);
+        let mut add = |map: &HashMap<&str, Vec<usize>>, key: &str| {
+            if let Some(rules) = map.get(key) {
+                out.extend_from_slice(rules);
+            }
+        };
+        add(&self.tags, &el.tag);
+        if let Some(id) = el.attr("id") {
+            add(&self.ids, id);
+        }
+        for class in el.attr("class").unwrap_or("").split_ascii_whitespace() {
+            add(&self.classes, class);
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
 fn compute(
     tree: &Tree,
     id: usize,
     el: &Element,
     parent: &Style,
-    sheet: &Sheet,
-    ua_rules: usize,
+    (sheet, candidates, ua_rules): (&Sheet, &[usize], usize),
     rem: f32,
 ) -> Style {
     let mut inline = Vec::new();
@@ -586,7 +648,10 @@ fn compute(
 
     // (origin, specificity, order): UA < author < author !important.
     let mut matched: Vec<((u8, u32, usize), &Decl)> = Vec::new();
-    for (order, rule) in sheet.rules.iter().enumerate() {
+    for &order in candidates {
+        let Some(rule) = sheet.rules.get(order) else {
+            continue;
+        };
         let Some(spec) = rule
             .selectors
             .iter()

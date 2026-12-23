@@ -164,7 +164,7 @@ impl<'f> Document<'f> {
             num(page.height - y)
         );
         // TJ adjustments are in thousandths of text space, positive moves left.
-        let adjust = num(-run.word_spacing * 1000.0 / run.size);
+        let adjust = num(-run.word_spacing * 1000.0 / run.size).to_string();
         let mut prev: Option<(char, u16)> = None;
         for c in run.text.chars() {
             if c == crate::hyphen::SHY {
@@ -183,7 +183,11 @@ impl<'f> Document<'f> {
                     let _ = write!(page.content, "> {} <", num(-kern));
                 }
             }
-            let _ = write!(page.content, "{gid:04X}");
+            for shift in [12, 8, 4, 0] {
+                page.content.push(char::from(
+                    b"0123456789ABCDEF"[usize::from(gid >> shift & 0xF)],
+                ));
+            }
             if c == ' ' && adjust != "0" {
                 let _ = write!(page.content, "> {adjust} <");
             }
@@ -711,7 +715,7 @@ fn widths(f: &FontUse) -> String {
             }
             let _ = write!(out, "{gid} [");
         }
-        out.push_str(&num(f.font.advance(gid)));
+        let _ = write!(out, "{}", num(f.font.advance(gid)));
         prev = Some(gid);
     }
     if prev.is_some() {
@@ -746,13 +750,36 @@ fn to_unicode(used: &BTreeMap<u16, char>) -> String {
 }
 
 /// PDF number: at most two decimals, no exponent.
-fn num(v: f32) -> String {
-    if !v.is_finite() {
-        return "0".into();
+/// `v` to two decimals without trailing zeros, as PDF content wants it.
+fn num(v: f32) -> Num {
+    Num(v)
+}
+
+struct Num(f32);
+
+impl std::fmt::Display for Num {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.0;
+        if !v.is_finite() {
+            return f.write_str("0");
+        }
+        // An f32 times 100 is exact in f64, so this rounds like `{:.2}`.
+        let hundredths = (f64::from(v) * 100.0).round_ties_even();
+        if hundredths.abs() >= 1e15 {
+            let s = format!("{v:.2}");
+            return f.write_str(s.trim_end_matches('0').trim_end_matches('.'));
+        }
+        let n = hundredths as i64;
+        let (whole, frac) = (n.unsigned_abs() / 100, n.unsigned_abs() % 100);
+        if n < 0 {
+            f.write_str("-")?;
+        }
+        match frac {
+            0 => write!(f, "{whole}"),
+            _ if frac % 10 == 0 => write!(f, "{whole}.{}", frac / 10),
+            _ => write!(f, "{whole}.{frac:02}"),
+        }
     }
-    let s = format!("{v:.2}");
-    let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.into() }
 }
 
 #[derive(Default)]
@@ -936,10 +963,25 @@ mod tests {
 
     #[test]
     fn numbers() {
-        assert_eq!(num(12.0), "12");
-        assert_eq!(num(0.126), "0.13");
-        assert_eq!(num(-0.001), "0");
-        assert_eq!(num(f32::NAN), "0");
-        assert_eq!(num(1e20), "100000002004087734272");
+        assert_eq!(num(12.0).to_string(), "12");
+        assert_eq!(num(0.126).to_string(), "0.13");
+        assert_eq!(num(-0.001).to_string(), "0");
+        assert_eq!(num(f32::NAN).to_string(), "0");
+        assert_eq!(num(1e20).to_string(), "100000002004087734272");
+        // Matches the formatter, ties included.
+        let reference = |v: f32| {
+            let s = format!("{v:.2}");
+            let s = s.trim_end_matches('0').trim_end_matches('.');
+            if s == "-0" {
+                "0".to_string()
+            } else {
+                s.to_string()
+            }
+        };
+        for i in -30_000..30_000 {
+            for v in [i as f32 / 8.0, i as f32 * 0.0137, i as f32 * 7.31] {
+                assert_eq!(num(v).to_string(), reference(v), "{v}");
+            }
+        }
     }
 }

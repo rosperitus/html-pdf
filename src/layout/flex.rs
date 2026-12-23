@@ -515,7 +515,7 @@ impl Ctx<'_> {
     fn shift(&mut self, (start, end): (usize, usize), dy: f32) {
         if let Some(items) = self.items.get_mut(start..end) {
             for item in items {
-                *item = item.shifted(0.0, dy);
+                item.shift(0.0, dy);
             }
         }
     }
