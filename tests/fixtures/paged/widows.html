@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="Three lines fit on page 1, leaving two for page 2; widows: 3 pulls one more line over, so page 2 starts at the third line">
+<meta name="pages" content="2">
+<meta name="page-2" content="line3">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p, h2, ol { margin: 0 }
+h2 { font-size: 10pt }
+</style>
+<div style="height: 100pt"></div>
+<p style="widows: 3">line1<br>line2<br>line3<br>line4<br>line5</p>

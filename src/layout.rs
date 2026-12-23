@@ -175,6 +175,13 @@ impl Flow {
         self.page_top(y) + self.page_h
     }
 
+    /// Top of the page holding the last point of a box whose bottom is `y`.
+    /// `page_top` adds `EPS` back, so a box ending exactly at a page
+    /// boundary needs twice that to stay on its page.
+    fn end_page_top(&self, y: f32) -> f32 {
+        self.page_top(y - 2.0 * EPS)
+    }
+
     fn at_page_top(&self, y: f32) -> bool {
         y - self.page_top(y) < EPS
     }
@@ -394,7 +401,7 @@ impl<'a> Ctx<'a> {
                     && self.style(c).break_before != Break::Page
                     && !flow.at_page_top(m.y)
                     && let Some(&(first, _)) = flow.line_tops.get(lines)
-                    && flow.page_top(first) > flow.page_top(prev_end - EPS)
+                    && flow.page_top(first) > flow.end_page_top(prev_end)
                 {
                     // A page break fell between `prev` and `c`: move `prev` along.
                     self.restore(flow, &m);
@@ -427,7 +434,7 @@ impl<'a> Ctx<'a> {
             let m = self.mark(flow);
             let (top, bottom) = self.block_box(id, x, cw, flow);
             if bottom - top <= flow.page_h
-                && flow.page_top(top) != flow.page_top(bottom - EPS)
+                && flow.page_top(top) != flow.end_page_top(bottom)
                 && !flow.at_page_top(top)
             {
                 self.restore(flow, &m);
@@ -1248,7 +1255,11 @@ fn place_lines(
     let mut y = start;
     let mut i = 0;
     while i < n {
-        if flow.crosses(y, h(i)) {
+        let crossing = flow.crosses(y, h(i));
+        // Lines that end exactly at the bottom of a page break there too,
+        // without crossing anything.
+        let flush = flow.paged() && i > seg && y > tops[seg] + EPS && flow.at_page_top(y);
+        if crossing || flush {
             let mut b = i.min(n.saturating_sub(widows)).max(seg);
             if b < seg + orphans {
                 b = seg;
@@ -1256,7 +1267,10 @@ fn place_lines(
             if b == seg && flow.at_page_top(tops[seg]) {
                 b = i;
             }
-            y = flow.next_page(if b == i { y } else { tops[b] });
+            // A flush break at `i` already has `y` at the top of the next page.
+            if b != i || crossing {
+                y = flow.next_page(if b == i { y } else { tops[b] });
+            }
             i = b;
             seg = b;
         }

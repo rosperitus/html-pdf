@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="A four-line box with break-inside: avoid does not fit below the filler, so it moves to page 2 whole instead of splitting two and two">
+<meta name="pages" content="2">
+<meta name="page-2" content="kept1">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p, h2, ol { margin: 0 }
+h2 { font-size: 10pt }
+</style>
+<div style="height: 120pt"></div>
+<div style="break-inside: avoid">kept1<br>kept2<br>kept3<br>kept4</div>

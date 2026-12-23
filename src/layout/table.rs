@@ -382,8 +382,15 @@ impl Ctx<'_> {
         for r in 0..grid.rows.len() {
             let h = h_at(r);
             let mut top = cursor + sv;
-            if r > nh && flow.crosses(top, h) && h + header_h <= flow.page_h {
-                cursor = flow.next_page(top);
+            let crossing = flow.crosses(top, h);
+            // Rows that end exactly at the bottom of a page break there too.
+            let flush = flow.paged() && flow.at_page_top(top);
+            if r > nh && (crossing || flush) && h + header_h <= flow.page_h {
+                cursor = if crossing {
+                    flow.next_page(top)
+                } else {
+                    flow.page_top(top)
+                };
                 page_first = true;
                 for hr in 0..nh {
                     let t = cursor + sv;

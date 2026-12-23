@@ -93,7 +93,18 @@ fn link_target(
     Some(pdf::Target::Uri(href.to_owned()))
 }
 
-pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
+/// A document laid out and cut into pages, before it becomes PDF.
+struct Paged {
+    /// Items of each page in points from the page's top-left corner.
+    pages: Vec<Vec<Item>>,
+    images: Vec<image::Image>,
+    styled: style::Styled,
+    size: (f32, f32),
+    /// Top, right, bottom, left.
+    margin: [f32; 4],
+}
+
+fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     if opts.fonts.is_empty() {
         return Err(Error::Font("no fonts given".into()));
     }
@@ -162,7 +173,23 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     if pages.is_empty() {
         pages.push(Vec::new());
     }
+    Ok(Paged {
+        pages,
+        images: lay.images,
+        styled,
+        size: (pw, ph),
+        margin: [mt, mr, mb, ml],
+    })
+}
 
+pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
+    let Paged {
+        pages,
+        images,
+        styled,
+        size: (pw, ph),
+        margin: [mt, mr, mb, ml],
+    } = paginate(html, opts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
     for (p, items) in pages.iter().enumerate() {
@@ -174,7 +201,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     }
 
     let mut doc = pdf::Document::new(&opts.fonts);
-    for img in lay.images {
+    for img in images {
         doc.add_image(img);
     }
     let faces: Vec<_> = opts
@@ -275,6 +302,67 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Text of a page in reading order, white space collapsed.
+    fn page_text(items: &[Item]) -> String {
+        let mut runs: Vec<(f32, f32, &str)> = items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { x, y, text, .. } => Some((*y, *x, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let joined: Vec<&str> = runs.iter().map(|r| r.2).collect();
+        joined
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Every `tests/fixtures/paged/*.html` states its expectation twice: in
+    /// words in `<meta name="description">`, and for this test in
+    /// `<meta name="pages">` (page count) and `<meta name="page-N">` (text
+    /// page N starts with).
+    #[test]
+    fn paged_fixtures() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/paged");
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "html"))
+            .collect();
+        files.sort();
+        assert!(!files.is_empty());
+        for path in files {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let src = std::fs::read_to_string(&path).unwrap();
+            let dom = html::parse(&src);
+            let metas: Vec<(&str, &str)> = (0..dom.nodes.len())
+                .filter_map(|i| dom.element(i))
+                .filter(|e| e.tag == "meta")
+                .filter_map(|e| Some((e.attr("name")?, e.attr("content")?)))
+                .collect();
+            let meta = |key: &str| metas.iter().find(|m| m.0 == key).map(|m| m.1);
+            assert!(meta("description").is_some(), "{name}: no description");
+            let pages = paginate(&src, &opts).unwrap().pages;
+            let want: usize = meta("pages")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or_else(|| panic!("{name}: no pages meta"));
+            assert_eq!(pages.len(), want, "{name}: page count");
+            for (key, start) in &metas {
+                let Some(n) = key.strip_prefix("page-") else {
+                    continue;
+                };
+                let n: usize = n.parse().unwrap();
+                let text = page_text(&pages[n - 1]);
+                assert!(text.starts_with(start), "{name}: page {n} is {text:?}");
+            }
+        }
+    }
 
     #[test]
     fn margin_box_text() {
