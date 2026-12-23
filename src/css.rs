@@ -4,7 +4,9 @@
 //! dropped, a declaration with an unsupported value is ignored. Shorthands are
 //! expanded to longhands here, so the cascade only sees longhands.
 
+use std::iter::Peekable;
 use std::rc::Rc;
+use std::str::Chars;
 
 #[derive(Default)]
 pub struct Sheet {
@@ -66,6 +68,10 @@ pub struct Selector {
 pub enum Combinator {
     Descendant,
     Child,
+    /// `+`
+    Adjacent,
+    /// `~`
+    Sibling,
 }
 
 #[derive(Default, Debug, PartialEq)]
@@ -73,6 +79,55 @@ pub struct Compound {
     pub tag: Option<String>,
     pub id: Option<String>,
     pub classes: Vec<String>,
+    pub attrs: Vec<AttrSel>,
+    pub pseudos: Vec<Pseudo>,
+}
+
+/// `[name op "value"]`
+#[derive(Debug, PartialEq)]
+pub struct AttrSel {
+    pub name: String,
+    pub op: AttrOp,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttrOp {
+    /// `[a]`
+    Exists,
+    /// `=`
+    Equals,
+    /// `~=`: one of the whitespace-separated words
+    Word,
+    /// `^=`
+    Prefix,
+    /// `$=`
+    Suffix,
+    /// `*=`
+    Contains,
+    /// `|=`: the value or the value followed by `-`
+    Dash,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Pseudo {
+    /// `:nth-child(an+b)` and its `-last-` and `-of-type` forms; `:first-child` is `0n+1`.
+    Nth {
+        a: i32,
+        b: i32,
+        of_type: bool,
+        last: bool,
+    },
+    Only {
+        of_type: bool,
+    },
+    Root,
+    Empty,
+    /// `:link`, `:any-link`: an `<a href>`.
+    Link,
+    /// `:hover` and other interaction states.
+    Never,
+    Not(Box<Compound>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -528,65 +583,240 @@ fn parse_selector(s: &str) -> Option<Selector> {
     let mut chars = s.trim().chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '>' | ' ' | '\t' | '\n' | '\r' | '\x0c' => {
+            '>' | '+' | '~' | ' ' | '\t' | '\n' | '\r' | '\x0c' => {
                 if let Some(k) = cur.take() {
                     parts.push((comb, k));
                     comb = Combinator::Descendant;
                 }
-                if c == '>' {
-                    if parts.is_empty() || comb == Combinator::Child {
+                if !c.is_whitespace() {
+                    if parts.is_empty() || comb != Combinator::Descendant {
                         return None;
                     }
-                    comb = Combinator::Child;
+                    comb = match c {
+                        '>' => Combinator::Child,
+                        '+' => Combinator::Adjacent,
+                        _ => Combinator::Sibling,
+                    };
                 }
             }
-            '*' => {
-                cur.get_or_insert_default();
-            }
-            '.' | '#' => {
-                let name = ident(&mut chars);
-                if name.is_empty() {
-                    return None;
-                }
-                let k = cur.get_or_insert_default();
-                if c == '.' {
-                    k.classes.push(name);
-                } else {
-                    k.id = Some(name);
-                }
-            }
-            c if is_ident(c) => {
-                let mut name = c.to_string();
-                name.push_str(&ident(&mut chars));
-                let k = cur.get_or_insert_default();
-                if k.tag.is_some() || k.id.is_some() || !k.classes.is_empty() {
-                    return None;
-                }
-                k.tag = Some(name.to_ascii_lowercase());
-            }
-            // ponytail: attribute selectors, pseudo-classes, `+` and `~` drop the rule; add on demand
-            _ => return None,
+            c => simple(c, &mut chars, cur.get_or_insert_default())?,
         }
     }
     match cur {
         Some(k) => parts.push((comb, k)),
-        None if comb == Combinator::Child => return None,
+        None if comb != Combinator::Descendant => return None,
         None => {}
     }
     if parts.is_empty() {
         return None;
     }
-    let (mut ids, mut classes, mut tags) = (0u32, 0u32, 0u32);
-    for (_, k) in &parts {
-        ids += u32::from(k.id.is_some());
-        classes += k.classes.len() as u32;
-        tags += u32::from(k.tag.is_some());
-    }
+    let [ids, classes, tags] = parts
+        .iter()
+        .map(|(_, k)| specificity(k))
+        .fold([0u32; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
     let specificity = ids.min(255) << 16 | classes.min(255) << 8 | tags.min(255);
     Some(Selector { parts, specificity })
 }
 
-fn ident(chars: &mut std::iter::Peekable<std::str::Chars>) -> String {
+/// Ids, classes (with attributes and pseudo-classes) and tags in one compound.
+fn specificity(k: &Compound) -> [u32; 3] {
+    let mut out = [
+        u32::from(k.id.is_some()),
+        (k.classes.len() + k.attrs.len()) as u32,
+        u32::from(k.tag.is_some()),
+    ];
+    for p in &k.pseudos {
+        match p {
+            // `:not()` counts as its argument.
+            Pseudo::Not(inner) => {
+                let [a, b, c] = specificity(inner);
+                out = [out[0] + a, out[1] + b, out[2] + c];
+            }
+            _ => out[1] += 1,
+        }
+    }
+    out
+}
+
+/// Adds the simple selector starting with `c` to `k`; `None` if it is invalid
+/// or one this engine does not support, which drops the rule.
+fn simple(c: char, chars: &mut Peekable<Chars>, k: &mut Compound) -> Option<()> {
+    match c {
+        '*' => {}
+        '.' | '#' => {
+            let name = ident(chars);
+            if name.is_empty() {
+                return None;
+            }
+            if c == '.' {
+                k.classes.push(name);
+            } else {
+                k.id = Some(name);
+            }
+        }
+        '[' => k.attrs.push(attr_selector(chars)?),
+        ':' => k.pseudos.push(pseudo(chars)?),
+        c if is_ident(c) => {
+            let mut name = c.to_string();
+            name.push_str(&ident(chars));
+            if *k != Compound::default() {
+                return None;
+            }
+            k.tag = Some(name.to_ascii_lowercase());
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+/// The inside of `[...]`, after the `[`.
+fn attr_selector(chars: &mut Peekable<Chars>) -> Option<AttrSel> {
+    let mut inner = String::new();
+    let mut quote = None;
+    loop {
+        let c = chars.next()?;
+        match quote {
+            Some(q) if c == q => quote = None,
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == ']' => break,
+            _ => {}
+        }
+        inner.push(c);
+    }
+    let inner = inner.trim();
+    let Some(eq) = inner.find('=') else {
+        let name = inner.to_ascii_lowercase();
+        let valid = !name.is_empty() && name.chars().all(is_ident);
+        return valid.then_some(AttrSel {
+            name,
+            op: AttrOp::Exists,
+            value: String::new(),
+        });
+    };
+    let (left, value) = (inner.get(..eq)?, inner.get(eq + 1..)?.trim());
+    let (name, op) = match left.trim_end().char_indices().last()? {
+        (i, '~') => (left.get(..i)?, AttrOp::Word),
+        (i, '^') => (left.get(..i)?, AttrOp::Prefix),
+        (i, '$') => (left.get(..i)?, AttrOp::Suffix),
+        (i, '*') => (left.get(..i)?, AttrOp::Contains),
+        (i, '|') => (left.get(..i)?, AttrOp::Dash),
+        _ => (left, AttrOp::Equals),
+    };
+    let name = name.trim().to_ascii_lowercase();
+    // ponytail: the ` i` / ` s` case flags are not supported and drop the rule
+    let value = match value.chars().next()? {
+        q @ ('"' | '\'') => value.strip_prefix(q)?.strip_suffix(q)?.to_owned(),
+        _ if value.chars().all(is_ident) => value.to_owned(),
+        _ => return None,
+    };
+    (!name.is_empty() && name.chars().all(is_ident)).then_some(AttrSel { name, op, value })
+}
+
+/// A pseudo-class after its `:`.
+fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
+    // Pseudo-elements (`::before`) generate content this engine does not draw.
+    let name = ident(chars).to_ascii_lowercase();
+    let arg = if chars.peek() == Some(&'(') {
+        chars.next();
+        let mut depth = 1;
+        let mut arg = String::new();
+        loop {
+            let c = chars.next()?;
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            if depth == 0 {
+                break;
+            }
+            arg.push(c);
+        }
+        Some(arg)
+    } else {
+        None
+    };
+    let nth = |of_type, last| {
+        let (a, b) = nth(arg.as_deref()?)?;
+        Some(Pseudo::Nth {
+            a,
+            b,
+            of_type,
+            last,
+        })
+    };
+    let first = |of_type, last| Pseudo::Nth {
+        a: 0,
+        b: 1,
+        of_type,
+        last,
+    };
+    Some(match (name.as_str(), &arg) {
+        ("nth-child", Some(_)) => nth(false, false)?,
+        ("nth-last-child", Some(_)) => nth(false, true)?,
+        ("nth-of-type", Some(_)) => nth(true, false)?,
+        ("nth-last-of-type", Some(_)) => nth(true, true)?,
+        ("not", Some(a)) => {
+            let mut k = Compound::default();
+            let mut inner = a.trim().chars().peekable();
+            while let Some(c) = inner.next() {
+                simple(c, &mut inner, &mut k)?;
+            }
+            if k == Compound::default() && a.trim() != "*" {
+                return None;
+            }
+            Pseudo::Not(Box::new(k))
+        }
+        (_, Some(_)) => return None,
+        ("first-child", _) => first(false, false),
+        ("last-child", _) => first(false, true),
+        ("first-of-type", _) => first(true, false),
+        ("last-of-type", _) => first(true, true),
+        ("only-child", _) => Pseudo::Only { of_type: false },
+        ("only-of-type", _) => Pseudo::Only { of_type: true },
+        ("root", _) => Pseudo::Root,
+        ("empty", _) => Pseudo::Empty,
+        ("link" | "any-link", _) => Pseudo::Link,
+        // Interaction states never hold on paper.
+        (
+            "hover" | "active" | "focus" | "focus-within" | "focus-visible" | "visited" | "target"
+            | "checked" | "disabled" | "enabled",
+            _,
+        ) => Pseudo::Never,
+        _ => return None,
+    })
+}
+
+/// `an+b`, `odd`, `even` or an integer (Selectors Level 3 §6.6.5.2).
+fn nth(arg: &str) -> Option<(i32, i32)> {
+    let s: String = arg
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match s.as_str() {
+        "odd" => return Some((2, 1)),
+        "even" => return Some((2, 0)),
+        _ => {}
+    }
+    let int = |t: &str| t.parse::<i32>().ok();
+    let Some((a, b)) = s.split_once('n') else {
+        return Some((0, int(&s)?));
+    };
+    let a = match a {
+        "" | "+" => 1,
+        "-" => -1,
+        a => int(a)?,
+    };
+    let b = match b {
+        "" => 0,
+        b if b.starts_with(['+', '-']) => int(b)?,
+        _ => return None,
+    };
+    Some((a, b))
+}
+
+fn ident(chars: &mut Peekable<Chars>) -> String {
     let mut s = String::new();
     while let Some(&c) = chars.peek().filter(|c| is_ident(**c)) {
         s.push(c);
@@ -1402,9 +1632,64 @@ mod tests {
         assert_eq!(s.parts[0].1.classes, ["a", "b"]);
         assert_eq!(parse_selector("*").unwrap().specificity, 0);
         for bad in [
-            "", ">", "a >", "a > > b", "a:hover", "a[href]", "a + b", ".", "p.a p",
+            "",
+            ">",
+            "a >",
+            "a > > b",
+            "a + ~ b",
+            ".",
+            "p::before",
+            "p:before",
+            "p:bogus",
+            "p:nth-child(2n1)",
+            "p:not()",
+            "p:not(a b)",
+            "[]",
+            "[a=b c]",
+            "[a=\"x\" i]",
+            "[a",
+            ".a p",
         ] {
-            assert_eq!(parse_selector(bad).is_some(), bad == "p.a p", "{bad:?}");
+            assert_eq!(parse_selector(bad).is_some(), bad == ".a p", "{bad:?}");
+        }
+        // Attributes and pseudo-classes count as classes; :not() as its argument.
+        let spec = |s| parse_selector(s).unwrap().specificity;
+        assert_eq!(spec("a[href]:first-child"), 2 << 8 | 1);
+        assert_eq!(spec("li:not(#x.y)"), 1 << 16 | 1 << 8 | 1);
+        assert_eq!(
+            parse_selector("h1 + p ~ ul").unwrap().parts[2].0,
+            Combinator::Sibling
+        );
+        let k = &parse_selector(r#"[data-x = "a]b"][lang|=en]"#)
+            .unwrap()
+            .parts[0]
+            .1;
+        assert_eq!(
+            (k.attrs[0].op, k.attrs[0].value.as_str()),
+            (AttrOp::Equals, "a]b")
+        );
+        assert_eq!(
+            (k.attrs[1].op, k.attrs[1].value.as_str()),
+            (AttrOp::Dash, "en")
+        );
+    }
+
+    #[test]
+    fn nth_arguments() {
+        for (arg, want) in [
+            ("odd", Some((2, 1))),
+            ("EVEN", Some((2, 0))),
+            ("3", Some((0, 3))),
+            ("+5", Some((0, 5))),
+            ("n", Some((1, 0))),
+            ("-n+3", Some((-1, 3))),
+            ("2n + 1", Some((2, 1))),
+            ("-2n-1", Some((-2, -1))),
+            ("n-", None),
+            ("x", None),
+            ("", None),
+        ] {
+            assert_eq!(nth(arg), want, "{arg:?}");
         }
     }
 
@@ -1423,7 +1708,8 @@ mod tests {
             .iter()
             .map(|r| r.selectors[0].parts[0].1.tag.clone().unwrap_or_default())
             .collect();
-        assert_eq!(tags, ["p", "i", "div", "q"]);
+        // `a:hover` never matches, but it is valid, so `p` keeps the rule.
+        assert_eq!(tags, ["p", "a", "i", "div", "q"]);
         assert_eq!(s.rules[0].decls.len(), 5);
         assert_eq!(s.rules[0].decls[3].0, Decl::Margin(2, Length::Pt(2.25)));
         assert_eq!(s.rules[0].decls[4].0, Decl::Margin(3, Length::Pt(1.5)));

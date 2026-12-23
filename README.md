@@ -168,11 +168,15 @@ and decodes numeric and common named character references.
 returned by `resources`, cascaded in document order. `@import` is not followed. `@media print`
 and `@media all` apply, other media do not; the same goes for the `media` attribute of `<link>`.
 
-**Selectors.** Type, `.class`, `#id`, `*`, descendant and child (`>`) combinators, comma
-groups. Specificity, `!important` and `inherit` work as in CSS 2.1. A rule with any other
-selector (`:hover`, `[attr]`, `+`, `~`) is dropped whole, as the CSS spec requires.
+**Selectors.** Type, `.class`, `#id`, `*`, attributes (`[a]`, `=`, `~=`, `^=`, `$=`, `*=`,
+`|=`), all four combinators (` `, `>`, `+`, `~`) and comma groups. Pseudo-classes:
+`:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, their
+`-of-type` forms, `:not()` with a compound selector, `:root`, `:empty` and `:link`.
+`:hover`, `:focus` and other interaction states never match. Specificity follows Selectors
+Level 3; `!important` and `inherit` work as in CSS 2.1. A rule with any other selector (pseudo-elements like `::before`,
+the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
-**Properties.** `display`, `margin`, `padding`, `border` (every style draws solid), `width`,
+**Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles draw solid), `width`,
 `height`, `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
 `line-height`, `text-align` including `justify`, `text-indent`, `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,

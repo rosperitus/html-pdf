@@ -44,10 +44,21 @@ fn survives_hostile_input() {
         "<p>x</p>".repeat(100)
     );
     let keep_chain = "<h2>h</h2>".repeat(3000);
+    // Selectors that backtrack exponentially without match restarts.
+    let siblings = format!(
+        "<style>q ~ p ~ p ~ p ~ p ~ p {{ color: red }}</style>{}",
+        "<p>x</p>".repeat(3000)
+    );
+    let ancestors = format!(
+        "<style>q div div div div div div {{ color: red }}</style>{}x",
+        "<div>".repeat(250)
+    );
     for src in [
         deep.as_str(),
         nested_avoid.as_str(),
         keep_chain.as_str(),
+        siblings.as_str(),
+        ancestors.as_str(),
         "<p style='font-size: 0'>x y z</p>",
         "<div style='width: 1pt'>abc def</div>",
         "<pre>\t\t\r\n\r\n</pre><br><br>",

@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use crate::css::{
-    self, BorderStyle, Break, Color, Combinator, Compound, Decl, Decoration, Display, FontWeight,
-    Length, LineHeight, ListStyle, PageRule, Selector, Sheet, TextAlign, VerticalAlign, WhiteSpace,
+    self, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl, Decoration,
+    Display, FontWeight, Length, LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet,
+    TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -206,13 +207,14 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
 
     let initial = Style::initial();
     let mut root_font_size = INITIAL_FONT_SIZE;
+    let tree = Tree::new(dom);
     let mut styles: Vec<Style> = Vec::with_capacity(dom.nodes.len());
     for (id, node) in dom.nodes.iter().enumerate() {
         // Parents precede children in the arena, so the parent is already styled.
         let parent = node.parent.and_then(|p| styles.get(p)).unwrap_or(&initial);
         let style = match &node.data {
             NodeData::Element(el) => {
-                let s = compute(dom, id, el, parent, &sheet, ua_rules, root_font_size);
+                let s = compute(&tree, id, el, parent, &sheet, ua_rules, root_font_size);
                 if id == html::HTML {
                     root_font_size = s.font_size;
                 }
@@ -229,7 +231,7 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
 }
 
 fn compute(
-    dom: &Dom,
+    tree: &Tree,
     id: usize,
     el: &Element,
     parent: &Style,
@@ -248,7 +250,7 @@ fn compute(
         let Some(spec) = rule
             .selectors
             .iter()
-            .filter(|s| matches(dom, id, s))
+            .filter(|s| matches(tree, id, s))
             .map(|s| s.specificity)
             .max()
         else {
@@ -455,38 +457,119 @@ fn abs(l: Length, em: f32, rem: f32) -> f32 {
     }
 }
 
-fn matches(dom: &Dom, id: usize, sel: &Selector) -> bool {
-    match_from(dom, id, &sel.parts)
+fn matches(tree: &Tree, id: usize, sel: &Selector) -> bool {
+    match_from(tree, id, &sel.parts) == Outcome::Matched
+}
+
+/// A selector match result; the failures say where retrying could still
+/// succeed, which keeps `q ~ p ~ p ~ p` over many siblings or `q div div div`
+/// deep in divs from taking exponential time. This is the scheme of WebKit
+/// and Servo.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Outcome {
+    Matched,
+    /// Try an earlier sibling or a further ancestor of the current candidate.
+    RestartFromSibling,
+    /// Only a further ancestor at the nearest descendant combinator can help.
+    RestartFromDescendant,
+    /// No candidate anywhere can match.
+    Global,
 }
 
 /// Matches `parts` right to left with `id` as the subject of the last part.
-fn match_from(dom: &Dom, id: usize, parts: &[(Combinator, Compound)]) -> bool {
+fn match_from(tree: &Tree, id: usize, parts: &[(Combinator, Compound)]) -> Outcome {
     let Some(((comb, last), rest)) = parts.split_last() else {
-        return true;
+        return Outcome::Matched;
     };
-    let Some(el) = dom.element(id) else {
-        return false;
-    };
-    if !compound_matches(el, last) {
-        return false;
+    if !compound_matches(tree, id, last) {
+        return Outcome::RestartFromSibling;
     }
     if rest.is_empty() {
-        return true;
+        return Outcome::Matched;
     }
-    let mut ancestor = dom.nodes.get(id).and_then(|n| n.parent);
-    while let Some(a) = ancestor {
-        if match_from(dom, a, rest) {
-            return true;
+    let sibling = matches!(comb, Combinator::Adjacent | Combinator::Sibling);
+    let step = |c: usize| {
+        if sibling {
+            tree.prev.get(c).copied().flatten()
+        } else {
+            tree.dom.nodes.get(c).and_then(|n| n.parent)
         }
-        if *comb == Combinator::Child {
-            return false;
+    };
+    let mut candidate = step(id);
+    while let Some(c) = candidate {
+        let r = match_from(tree, c, rest);
+        match (r, comb) {
+            (Outcome::Matched | Outcome::Global, _) | (_, Combinator::Adjacent) => return r,
+            (_, Combinator::Child) => return Outcome::RestartFromDescendant,
+            (Outcome::RestartFromDescendant, Combinator::Sibling) => return r,
+            _ => {}
         }
-        ancestor = dom.nodes.get(a).and_then(|n| n.parent);
+        candidate = step(c);
     }
-    false
+    if sibling {
+        Outcome::RestartFromDescendant
+    } else {
+        Outcome::Global
+    }
 }
 
-fn compound_matches(el: &Element, k: &Compound) -> bool {
+/// The DOM with each element's element siblings indexed, for sibling
+/// combinators and structural pseudo-classes.
+struct Tree<'a> {
+    dom: &'a Dom,
+    prev: Vec<Option<usize>>,
+    next: Vec<Option<usize>>,
+    /// 1-based position among the parent's element children.
+    pos: Vec<usize>,
+    /// Number of the parent's element children.
+    count: Vec<usize>,
+}
+
+impl<'a> Tree<'a> {
+    fn new(dom: &'a Dom) -> Self {
+        let n = dom.nodes.len();
+        let mut t = Tree {
+            dom,
+            prev: vec![None; n],
+            next: vec![None; n],
+            pos: vec![0; n],
+            count: vec![0; n],
+        };
+        for node in &dom.nodes {
+            let kids: Vec<usize> = node
+                .children
+                .iter()
+                .copied()
+                .filter(|&c| dom.element(c).is_some())
+                .collect();
+            for (i, &c) in kids.iter().enumerate() {
+                let prev = i.checked_sub(1).and_then(|j| kids.get(j)).copied();
+                if let (Some(p), Some(x), Some(pos), Some(count)) = (
+                    t.prev.get_mut(c),
+                    t.next.get_mut(c),
+                    t.pos.get_mut(c),
+                    t.count.get_mut(c),
+                ) {
+                    (*p, *x, *pos, *count) = (prev, kids.get(i + 1).copied(), i + 1, kids.len());
+                }
+            }
+        }
+        t
+    }
+
+    /// Element siblings before (`forward` false) or after `id`, nearest first.
+    fn walk(&self, id: usize, forward: bool) -> impl Iterator<Item = usize> + '_ {
+        let links = if forward { &self.next } else { &self.prev };
+        std::iter::successors(links.get(id).copied().flatten(), move |&s| {
+            links.get(s).copied().flatten()
+        })
+    }
+}
+
+fn compound_matches(tree: &Tree, id: usize, k: &Compound) -> bool {
+    let Some(el) = tree.dom.element(id) else {
+        return false;
+    };
     k.tag.as_ref().is_none_or(|t| *t == el.tag)
         && k.id.as_ref().is_none_or(|id| el.attr("id") == Some(id))
         && (k.classes.is_empty() || {
@@ -495,6 +578,67 @@ fn compound_matches(el: &Element, k: &Compound) -> bool {
                 .iter()
                 .all(|c| have.split_ascii_whitespace().any(|h| h == c))
         })
+        && k.attrs.iter().all(|a| attr_matches(el, a))
+        && k.pseudos.iter().all(|p| pseudo_matches(tree, id, el, p))
+}
+
+fn attr_matches(el: &Element, a: &AttrSel) -> bool {
+    let Some(v) = el.attr(&a.name) else {
+        return false;
+    };
+    let want = a.value.as_str();
+    match a.op {
+        AttrOp::Exists => true,
+        AttrOp::Equals => v == want,
+        AttrOp::Word => v.split_ascii_whitespace().any(|w| w == want),
+        // An empty value never matches these three (Selectors §6.3.2).
+        AttrOp::Prefix => !want.is_empty() && v.starts_with(want),
+        AttrOp::Suffix => !want.is_empty() && v.ends_with(want),
+        AttrOp::Contains => !want.is_empty() && v.contains(want),
+        AttrOp::Dash => v == want || v.strip_prefix(want).is_some_and(|r| r.starts_with('-')),
+    }
+}
+
+fn pseudo_matches(tree: &Tree, id: usize, el: &Element, p: &Pseudo) -> bool {
+    let dom = tree.dom;
+    let same_type = |c: &usize| dom.element(*c).is_some_and(|e| e.tag == el.tag);
+    let pos = tree.pos.get(id).copied().unwrap_or(1);
+    let count = tree.count.get(id).copied().unwrap_or(1);
+    match p {
+        Pseudo::Nth {
+            a,
+            b,
+            of_type,
+            last,
+        } => {
+            // ponytail: -of-type walks the siblings, O(n) per element; index per tag if long lists use it
+            let others = match (of_type, last) {
+                (false, false) => pos.saturating_sub(1),
+                (false, true) => count.saturating_sub(pos),
+                (true, _) => tree.walk(id, *last).filter(same_type).count(),
+            };
+            // 1-based position; is it a*n + b for some n >= 0?
+            let (pos, a, b) = (others as i64 + 1, i64::from(*a), i64::from(*b));
+            if a == 0 {
+                pos == b
+            } else {
+                (pos - b) % a == 0 && (pos - b) / a >= 0
+            }
+        }
+        Pseudo::Only { of_type: false } => count == 1,
+        Pseudo::Only { of_type: true } => {
+            !tree.walk(id, false).any(|c| same_type(&c)) && !tree.walk(id, true).any(|c| same_type(&c))
+        }
+        Pseudo::Root => id == html::HTML,
+        Pseudo::Empty => dom.nodes.get(id).is_some_and(|n| {
+            n.children.iter().all(
+                |&c| matches!(dom.nodes.get(c).map(|n| &n.data), Some(NodeData::Text(t)) if t.is_empty()),
+            )
+        }),
+        Pseudo::Link => matches!(el.tag.as_str(), "a" | "area") && el.attr("href").is_some(),
+        Pseudo::Never => false,
+        Pseudo::Not(inner) => !compound_matches(tree, id, inner),
+    }
 }
 
 #[cfg(test)]
@@ -548,6 +692,48 @@ mod tests {
                 a: 255
             }
         );
+    }
+
+    #[test]
+    fn structural_and_attribute_selectors() {
+        let src = r##"<style>
+            li:first-child, li:nth-child(2n+4), li:last-child:not(.keep) { color: red }
+            p + p, h1 ~ em, [data-k^="ab"], a:link, td:only-child, i:empty, b:nth-last-of-type(2),
+            span:hover, html:root > body > s { color: red }
+        </style>
+        <ul><li id=l1>1</li><li id=l2>2</li><li id=l3>3</li><li id=l4>4</li><li id=l5 class=keep>5</li></ul>
+        <ul><li id=m1>1</li><!-- --><li id=m2>2</li></ul>
+        <p id=p1>a</p><p id=p2>b</p><h1>h</h1><div></div><em id=e1>e</em>
+        <i id=k1 data-k="abc">x</i><i id=k2 data-k="xab"></i> <i id=k3> </i>
+        <a id=a1 href="#">a</a><a id=a2>a</a><span id=s1>s</span>
+        <table><tr><td id=t1>1</td></tr><tr><td id=t2>1</td><td>2</td></tr></table>
+        <div><b id=b1>1</b><u></u><b id=b2>2</b><b id=b3>3</b></div><s id=r1>s</s>"##;
+        let red = |id| style_of(src, id).color.r == 255;
+        let hit = [
+            "l1", "l4", "m1", "m2", "p2", "e1", "k1", "k2", "a1", "t1", "b2", "r1",
+        ];
+        let miss = ["l2", "l3", "l5", "p1", "k3", "a2", "s1", "t2", "b1", "b3"];
+        for id in hit {
+            assert!(red(id), "{id} should match");
+        }
+        for id in miss {
+            assert!(!red(id), "{id} should not match");
+        }
+    }
+
+    #[test]
+    fn combinators_backtrack() {
+        let src = "<style>.a > .b .c, h1 + p ~ i, ul > li + li > em { color: red }</style>
+            <div class=a><div class=x><div class=b><span id=no1 class=c>x</span></div></div></div>
+            <div class=a><div class=b><div class=b><span id=yes1 class=c>x</span></div></div></div>
+            <div><h1>h</h1><p>p</p><b>b</b><i id=yes2>i</i></div>
+            <div><h1>h</h1><b>b</b><p>p</p><i id=no2>i</i></div>
+            <ul><li><em id=no3>1</em></li><li><em id=yes3>2</em></li></ul>";
+        let red = |id| style_of(src, id).color.r == 255;
+        assert!(red("yes1") && red("yes2") && red("yes3"));
+        for id in ["no1", "no2", "no3"] {
+            assert!(!red(id), "{id}");
+        }
     }
 
     #[test]
