@@ -50,6 +50,8 @@ pub enum Item {
         image: usize,
         /// Corner radii it is clipped to.
         radii: [f32; 4],
+        /// Opacity, 255 opaque.
+        alpha: u8,
     },
     /// A rectangle with rounded corners: top-left, top-right, bottom-right,
     /// bottom-left radii. With `ring` (border widths top, right, bottom,
@@ -104,6 +106,21 @@ impl Item {
             Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
         }
         item
+    }
+
+    /// Multiplies the item's opacity by `k`.
+    /// ponytail: per item, so overlapping parts of a faded box show through
+    /// each other where CSS fades the box as one group
+    fn fade(&mut self, k: f32) {
+        let scale = |a: &mut u8| *a = (f32::from(*a) * k).round().clamp(0.0, 255.0) as u8;
+        match self {
+            Item::Rect { color, .. }
+            | Item::Round { color, .. }
+            | Item::Text { color, .. }
+            | Item::Dashed { color, .. } => scale(&mut color.a),
+            Item::Image { alpha, .. } => scale(alpha),
+            Item::Link { .. } | Item::Anchor { .. } | Item::Heading { .. } => {}
+        }
     }
 }
 
@@ -1043,6 +1060,7 @@ impl<'a> Ctx<'a> {
                 h,
                 image,
                 radii: corner_radii(s.border_radius, w, h),
+                alpha: 255,
             });
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
@@ -1139,6 +1157,12 @@ impl<'a> Ctx<'a> {
                 for item in self.items.get_mut(deco..).into_iter().flatten() {
                     *item = item.shifted(dx, dy);
                 }
+            }
+        }
+        // ponytail: opacity on inline elements other than images is ignored
+        if s.opacity < 1.0 {
+            for item in self.items.get_mut(deco..).into_iter().flatten() {
+                item.fade(s.opacity);
             }
         }
         self.last_box = BoxSlots {
@@ -1537,7 +1561,12 @@ impl<'a> Ctx<'a> {
                         h,
                         image,
                         radii: corner_radii(self.style(p.node).border_radius, w, h),
+                        alpha: 255,
                     });
+                    let opacity = self.style(p.node).opacity;
+                    if let Some(item) = self.items.last_mut() {
+                        item.fade(opacity);
+                    }
                     self.link_item(p, pen, baseline - h, w, h);
                     pen += w;
                     continue;
@@ -2850,6 +2879,29 @@ mod tests {
         let (x, _, w, h, a) = rounds[8];
         assert!((x - 4.0).abs() < 0.01 && (w - 192.0).abs() < 0.01 && (h - 4.0).abs() < 0.01);
         assert_eq!(a, 255);
+    }
+
+    #[test]
+    fn opacity_multiplies() {
+        let l = lay(
+            "<div style='opacity: .5; background: red'>a<div style='opacity: 50%'>b</div></div><p>c</p>",
+            200.0,
+        );
+        let alpha = |s: &str| {
+            l.items.iter().find_map(|i| match i {
+                Item::Text { text, color, .. } if text == s => Some(color.a),
+                _ => None,
+            })
+        };
+        assert_eq!(
+            (alpha("a"), alpha("b"), alpha("c")),
+            (Some(128), Some(64), Some(255))
+        );
+        let bg = l.items.iter().find_map(|i| match i {
+            Item::Rect { color, .. } if color.r == 255 && color.g == 0 => Some(color.a),
+            _ => None,
+        });
+        assert_eq!(bg, Some(128));
     }
 
     #[test]

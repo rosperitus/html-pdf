@@ -295,13 +295,28 @@ impl<'f> Document<'f> {
     }
 
     /// Draws image `index` into the rectangle given by its top-left corner.
-    /// Draws image `index`, clipped to rounded corners when `radii` has any.
-    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, index: usize, radii: [f32; 4]) {
+    /// Draws image `index`, clipped to rounded corners when `radii` has
+    /// any, at opacity `alpha`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn image(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        index: usize,
+        radii: [f32; 4],
+        alpha: u8,
+    ) {
         let Some(page) = self.pages.last_mut() else {
             return;
         };
         if index < self.images.len() {
             page.content.push_str("q ");
+            // Images take the current alpha: set it, and Q restores it after.
+            if alpha != page.alpha {
+                set_alpha(&mut page.content, alpha, &mut self.alphas);
+            }
             if radii.iter().any(|&r| r > 0.0) {
                 let height = page.height;
                 rounded_path(&mut page.content, height, x, y, w, h, radii);

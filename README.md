@@ -213,7 +213,8 @@ the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 **Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles
 draw solid), `border-radius` (circular corners, on boxes and images; borders of several colors
 or styles keep square corners), `box-shadow` (the first outer shadow, blur drawn as layers;
-it shows through transparent backgrounds), `width`,
+it shows through transparent backgrounds), `opacity` (on blocks and images; each part of a box
+fades on its own, so overlapping parts show through each other), `width`,
 `height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
 `line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the

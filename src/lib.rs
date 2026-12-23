@@ -367,7 +367,8 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     h,
                     image,
                     radii,
-                } => doc.image(*x, *y, *w, *h, *image, *radii),
+                    alpha,
+                } => doc.image(*x, *y, *w, *h, *image, *radii, *alpha),
                 Item::Link { x, y, w, h, href } => {
                     if let Some(target) = link_target(href, &anchors) {
                         doc.link(*x, *y, *w, *h, target);

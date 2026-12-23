@@ -391,6 +391,8 @@ pub enum Decl {
     /// `display: flow-root` or an `overflow` other than `visible`: the box
     /// starts a block formatting context. Index 0 is display, 1 overflow.
     NewContext(usize, bool),
+    /// `opacity`, from 0 to 1.
+    Opacity(f32),
     /// `box-shadow`: offsets, blur, spread and color (`None` is currentcolor).
     BoxShadow(Option<([Length; 4], Option<Color>)>),
     /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
@@ -1337,6 +1339,15 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             } else {
                 Decl::MaxHeight(l)
             })
+        }
+        "opacity" => {
+            let v = match value.strip_suffix('%') {
+                Some(p) => p.parse::<f32>().ok()? / 100.0,
+                None => value.parse::<f32>().ok()?,
+            };
+            v.is_finite()
+                .then(|| Decl::Opacity(v.clamp(0.0, 1.0)))
+                .map(|d| vec![d])
         }
         "box-shadow" if value == "none" => one(Decl::BoxShadow(None)),
         "box-shadow" => {
