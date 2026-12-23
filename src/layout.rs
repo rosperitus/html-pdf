@@ -11,7 +11,7 @@ use crate::css::{
     BorderStyle, Break, Color, Display, FlexDirection, Length, LineHeight, ListStyle, TextAlign,
     WhiteSpace,
 };
-use crate::font::Font;
+use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
 use crate::image::{self, Image};
 use crate::style::{Size, Style};
@@ -122,6 +122,7 @@ pub fn layout(
         link: None,
         flex_item: None,
         last_box: BoxSlots::default(),
+        kerns: KernCache::new(),
     };
     let mut flow = Flow {
         page_h: page_height,
@@ -277,6 +278,7 @@ struct Ctx<'a> {
     flex_item: Option<usize>,
     /// Decoration slots and border-box top and bottom of the last block box.
     last_box: BoxSlots,
+    kerns: KernCache,
 }
 
 /// Where a block box put its background and border rects, so a flex line
@@ -354,6 +356,24 @@ impl<'a> Ctx<'a> {
         flow.waiting.clone_from(&m.waiting);
         flow.line_tops.truncate(m.lines);
         self.items.truncate(m.items);
+    }
+
+    /// Kerning of a pair in font `font`, in 1/1000 em, cached.
+    fn kern(&self, font: usize, a: char, ga: u16, b: char, gb: u16) -> f32 {
+        let Some(f) = self.fonts.get(font) else {
+            return 0.0;
+        };
+        if a == ' ' || b == ' ' {
+            return 0.0;
+        }
+        self.kerns.get(font, ga, gb, || f.pair_kern(a, ga, b, gb))
+    }
+
+    /// Width of `text` in font `font` at `size`.
+    fn measure(&self, font: usize, text: &str, size: f32) -> f32 {
+        self.fonts.get(font).map_or(0.0, |f| {
+            f.measure_by(text, size, |a, ga, b, gb| self.kern(font, a, ga, b, gb))
+        })
     }
 
     fn font_for(&self, s: &Style) -> usize {
@@ -748,7 +768,7 @@ impl<'a> Ctx<'a> {
             ListStyle::LowerRoman => format!("{}. ", roman(ordinal).to_lowercase()),
             ListStyle::UpperRoman => format!("{}. ", roman(ordinal)),
         };
-        let width = f.measure(&text, s.font_size);
+        let width = self.measure(font, &text, s.font_size);
         self.items.push(Item::Text {
             x: content_x - width,
             y: baseline,
@@ -1099,9 +1119,10 @@ impl<'a> Ctx<'a> {
                 });
                 continue;
             }
-            let (Some(font), s) = (self.fonts.get(p.font), self.style(p.node)) else {
+            let s = self.style(p.node);
+            if self.fonts.get(p.font).is_none() {
                 continue;
-            };
+            }
             let mut start = 0;
             let is_space = |c: char| c == ' ' || c == '\u{200B}';
             while start < p.text.len() {
@@ -1112,7 +1133,7 @@ impl<'a> Ctx<'a> {
                 let end = p.text[start..]
                     .find(|c| is_space(c) != space)
                     .map_or(p.text.len(), |e| start + e);
-                let width = font.measure(&p.text[start..end], s.font_size);
+                let width = self.measure(p.font, &p.text[start..end], s.font_size);
                 let kind = if space { Kind::Space } else { Kind::Word };
                 atoms.push(Atom {
                     piece: i,
@@ -1227,9 +1248,16 @@ impl<'a> Ctx<'a> {
         };
         let mut parts = Vec::new();
         let (mut start, mut width, mut limit) = (atom.start, 0.0, first);
+        let mut prev: Option<(char, u16)> = None;
         for (i, c) in text.char_indices() {
-            let cw = font.advance(font.glyph(c)) * size / 1000.0;
+            let g = font.glyph(c);
             let at = atom.start + i;
+            // Kerning counts only between characters of the same part.
+            let kern = match prev {
+                Some((pc, pg)) if at > start => self.kern(p.font, pc, pg, c, g),
+                _ => 0.0,
+            };
+            let cw = (kern + font.advance(g)) * size / 1000.0;
             if width + cw > limit && at > start {
                 parts.push(Atom {
                     start,
@@ -1238,8 +1266,11 @@ impl<'a> Ctx<'a> {
                     ..atom
                 });
                 (start, width, limit) = (at, 0.0, w);
+                width += font.advance(g) * size / 1000.0;
+            } else {
+                width += cw;
             }
-            width += cw;
+            prev = Some((c, g));
         }
         parts.push(Atom {
             start,

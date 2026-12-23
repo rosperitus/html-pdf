@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use miniz_oxide::deflate::compress_to_vec_zlib;
 
 use crate::css::Color;
-use crate::font::Font;
+use crate::font::{Font, KernCache};
 use crate::image::Image;
 use crate::subset;
 
@@ -21,6 +21,7 @@ pub struct Document<'f> {
     outline: Vec<Bookmark>,
     /// Alpha values used; each becomes an ExtGState `/GA<alpha>`.
     alphas: BTreeSet<u8>,
+    kerns: KernCache,
 }
 
 /// Where a link goes.
@@ -96,6 +97,7 @@ impl<'f> Document<'f> {
             pages: Vec::new(),
             outline: Vec::new(),
             alphas: BTreeSet::new(),
+            kerns: KernCache::new(),
         }
     }
 
@@ -129,15 +131,26 @@ impl<'f> Document<'f> {
         );
         // TJ adjustments are in thousandths of text space, positive moves left.
         let adjust = num(-run.word_spacing * 1000.0 / run.size);
+        let mut prev: Option<(char, u16)> = None;
         for c in run.text.chars() {
             let gid = f.font.glyph(c);
             if gid != 0 {
                 f.used.entry(gid).or_insert(c);
             }
+            if let Some((pc, pg)) = prev.filter(|&(pc, _)| pc != ' ' && c != ' ') {
+                let font = f.font;
+                let kern = self
+                    .kerns
+                    .get(run.font, pg, gid, || font.pair_kern(pc, pg, c, gid));
+                if kern != 0.0 {
+                    let _ = write!(page.content, "> {} <", num(-kern));
+                }
+            }
             let _ = write!(page.content, "{gid:04X}");
             if c == ' ' && adjust != "0" {
                 let _ = write!(page.content, "> {adjust} <");
             }
+            prev = Some((c, gid));
         }
         page.content.push_str(">] TJ ET\n");
     }

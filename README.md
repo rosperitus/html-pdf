@@ -230,8 +230,10 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   it, closest in weight and style; only when none has it does it draw as an empty box. Color
   emoji fonts (CBDT, COLR) are not supported. Fonts that end up drawing nothing are not
   embedded, so it costs nothing to pass a symbol font just in case.
-- No text shaping: no ligatures, kerning or complex scripts (Arabic, Devanagari). Latin,
-  Cyrillic and Greek render correctly. Lines break at spaces only; there is no hyphenation.
+- Pair kerning from the font's GPOS `kern` feature (or its old `kern` table) is applied, but
+  there is no other text shaping: no ligatures and no complex scripts (Arabic, Devanagari).
+  Latin, Cyrillic and Greek render correctly. Lines break at spaces only; there is no
+  hyphenation.
 - `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;
   alpha in colors (`rgba(0 0 0 / 40%)`) works.
 - GIF, SVG, WebP and interlaced PNG images are skipped.

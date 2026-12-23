@@ -1,4 +1,7 @@
-use ttf_parser::{Face, GlyphId, Permissions, name_id};
+use std::cell::Cell;
+
+use ttf_parser::gpos::{PairAdjustment, PositioningSubtable};
+use ttf_parser::{Face, GlyphId, Permissions, Tag, name_id};
 
 use crate::error::{Error, Result};
 
@@ -13,6 +16,8 @@ pub struct Font<'a> {
     /// Glyphs for U+0000..U+07FF (Latin, Greek, Cyrillic): a cmap lookup
     /// scans subtables and dominated layout time.
     low: Vec<u16>,
+    /// Pair adjustments of the GPOS `kern` feature, in lookup order.
+    kern: Vec<PairAdjustment<'a>>,
 }
 
 const LOW: u32 = 0x800;
@@ -47,6 +52,7 @@ impl<'a> Font<'a> {
                     .map_or(0, |g| g.0)
             })
             .collect();
+        let kern = kern_subtables(&face);
         Ok(Font {
             data,
             face,
@@ -54,16 +60,74 @@ impl<'a> Font<'a> {
             weight,
             italic,
             low,
+            kern,
         })
     }
 
-    /// Width of `text` in points at `size`.
+    /// Width of `text` in points at `size`, kerning included.
     pub(crate) fn measure(&self, text: &str, size: f32) -> f32 {
-        text.chars()
-            .map(|c| self.advance(self.glyph(c)))
-            .sum::<f32>()
-            * size
-            / 1000.0
+        self.measure_by(text, size, |a, ga, b, gb| self.pair_kern(a, ga, b, gb))
+    }
+
+    /// [`measure`](Self::measure) with kerning from `kern`, which may cache
+    /// [`pair_kern`](Self::pair_kern).
+    pub(crate) fn measure_by(
+        &self,
+        text: &str,
+        size: f32,
+        mut kern: impl FnMut(char, u16, char, u16) -> f32,
+    ) -> f32 {
+        let mut total = 0.0;
+        let mut prev: Option<(char, u16)> = None;
+        for c in text.chars() {
+            let g = self.glyph(c);
+            if let Some((pc, pg)) = prev {
+                total += kern(pc, pg, c, g);
+            }
+            total += self.advance(g);
+            prev = Some((c, g));
+        }
+        total * size / 1000.0
+    }
+
+    /// Kerning between two characters and their glyphs, in 1/1000 em.
+    /// Spaces never kern, so a run measures the same as its words and
+    /// spaces measured apart.
+    pub(crate) fn pair_kern(&self, a: char, ga: u16, b: char, gb: u16) -> f32 {
+        if a == ' ' || b == ' ' {
+            return 0.0;
+        }
+        let (left, right) = (GlyphId(ga), GlyphId(gb));
+        for sub in &self.kern {
+            let pair = match sub {
+                PairAdjustment::Format1 { coverage, sets } => coverage
+                    .get(left)
+                    .and_then(|i| sets.get(i))
+                    .and_then(|set| set.get(right)),
+                PairAdjustment::Format2 {
+                    coverage,
+                    classes,
+                    matrix,
+                } if coverage.contains(left) => {
+                    matrix.get((classes.0.get(left), classes.1.get(right)))
+                }
+                PairAdjustment::Format2 { .. } => None,
+            };
+            if let Some((first, _)) = pair {
+                return self.scale(first.x_advance.into());
+            }
+        }
+        if self.kern.is_empty()
+            && let Some(kern) = self.face.tables().kern
+        {
+            return kern
+                .subtables
+                .into_iter()
+                .filter(|t| t.horizontal && !t.has_cross_stream && !t.variable)
+                .find_map(|t| t.glyphs_kerning(left, right))
+                .map_or(0.0, |v| self.scale(v.into()));
+        }
+        0.0
     }
 
     /// Ascent, descent (positive, below the baseline) and line gap in 1/1000 em.
@@ -131,6 +195,68 @@ impl<'a> Font<'a> {
     }
 }
 
+/// Kerning of recent glyph pairs: GPOS lookups are slow and text repeats
+/// the same pairs. Direct-mapped, so a colliding pair just replaces the old
+/// one.
+pub(crate) struct KernCache {
+    /// Key plus one (0 is empty), and the kerning in 1/1000 em.
+    slots: Vec<Cell<(u64, f32)>>,
+}
+
+const KERN_SLOTS: u32 = 13;
+
+impl KernCache {
+    pub(crate) fn new() -> Self {
+        KernCache {
+            slots: vec![Cell::new((0, 0.0)); 1 << KERN_SLOTS],
+        }
+    }
+
+    /// Kerning of glyphs `ga`, `gb` in font number `font`, from the cache or `compute`.
+    pub(crate) fn get(&self, font: usize, ga: u16, gb: u16, compute: impl FnOnce() -> f32) -> f32 {
+        let key = ((font as u64) << 32 | u64::from(ga) << 16 | u64::from(gb)).wrapping_add(1);
+        let index = (key.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - KERN_SLOTS)) as usize;
+        let Some(slot) = self.slots.get(index) else {
+            return compute();
+        };
+        let (k, v) = slot.get();
+        if k == key {
+            return v;
+        }
+        let v = compute();
+        slot.set((key, v));
+        v
+    }
+}
+
+/// Pair adjustment subtables of every GPOS `kern` feature, whatever the
+/// script, in lookup order.
+// ponytail: lookup flags (skipping marks) are ignored; pairs around combining marks may kern wrongly
+fn kern_subtables<'a>(face: &Face<'a>) -> Vec<PairAdjustment<'a>> {
+    let Some(gpos) = face.tables().gpos else {
+        return Vec::new();
+    };
+    let mut lookups: Vec<u16> = gpos
+        .features
+        .into_iter()
+        .filter(|f| f.tag == Tag::from_bytes(b"kern"))
+        .flat_map(|f| f.lookup_indices)
+        .collect();
+    lookups.sort_unstable();
+    lookups.dedup();
+    lookups
+        .into_iter()
+        .filter_map(|i| gpos.lookups.get(i))
+        .flat_map(|l| {
+            (0..l.subtables.len()).filter_map(move |j| l.subtables.get::<PositioningSubtable>(j))
+        })
+        .filter_map(|s| match s {
+            PositioningSubtable::Pair(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +286,16 @@ mod tests {
             font.measure("ab", 10.0),
             font.measure("a", 10.0) + font.measure("b", 10.0)
         );
+    }
+
+    #[test]
+    fn kerning() {
+        let font = Font::new(NOTO).unwrap();
+        let apart = font.measure("A", 10.0) + font.measure("V", 10.0);
+        assert!(font.measure("AV", 10.0) < apart - 0.1);
+        assert!(font.pair_kern('T', font.glyph('T'), 'o', font.glyph('o')) < 0.0);
+        // Spaces never kern.
+        let spaced = apart + font.measure(" ", 10.0);
+        assert!((font.measure("A V", 10.0) - spaced).abs() < 1e-4);
     }
 }

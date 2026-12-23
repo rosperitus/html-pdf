@@ -11,7 +11,7 @@ exclude = ["/.github"]
 
 [dependencies]
 miniz_oxide = "0.9.1"
-ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
+ttf-parser = { version = "0.25.1", default-features = false, features = ["std", "opentype-layout"] }
 
 [workspace]
 members = ["wasm"]
