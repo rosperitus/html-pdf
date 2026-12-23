@@ -12,6 +12,8 @@
   @top-right { content: "Все поддерживаемые возможности"; font-size: 8pt; color: #8a94a6; font-style: italic }
   @bottom-center { content: "Страница " counter(page) " из " counter(pages); font-size: 8pt; color: #555 }
 }
+/* The title page has no header. */
+@page :first { @top-left { content: none } @top-right { content: none } }
 @media screen { body { background: black } }         /* не применяется при печати */
 @media print { .only-print { color: #0a7d32 } }       /* применяется */
 
@@ -128,7 +130,7 @@ kbd { border: 1pt solid #888; border-bottom-width: 2pt; border-radius: 3pt; padd
   <h1>html_pdf: все поддерживаемые возможности</h1>
   <p class="lead">Эта страница проверяет каждую поддерживаемую возможность библиотеки: теги,
   селекторы, свойства CSS, таблицы, списки, картинки и разбиение на страницы.
-  Колонтитулы сверху и нумерация снизу заданы через <code>@page</code>.</p>
+  Колонтитулы сверху и нумерация снизу заданы через <code>@page</code>, на этой странице колонтитул убран правилом <code>@page :first</code>.</p>
   <p>Содержание: <a href="#links">ссылки</a> · <a href="#selectors3">селекторы</a> ·
   <a href="#borders">рамки и прозрачность</a> · <a href="#flex">flexbox и grid</a> ·
   <a href="#fonts">шрифты</a> · <a href="#legacy">старые атрибуты</a>.

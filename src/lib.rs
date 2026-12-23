@@ -69,6 +69,41 @@ impl<'a> Options<'a> {
     }
 }
 
+/// A page margin in points; `along` is the page side it is a percentage of.
+fn page_margin(len: Option<Length>, along: f32) -> Option<f32> {
+    match len? {
+        Length::Pt(v) => Some(v),
+        Length::Em(v) | Length::Rem(v) => Some(v * 12.0),
+        Length::Percent(p) => Some(p * along / 100.0),
+        Length::Auto => None,
+    }
+}
+
+/// Left and right margins of page `index`: `base`, unless an `@page
+/// :first`, `:left` or `:right` rule for it sets them.
+fn side_margins(rule: &css::PageRule, index: usize, base: (f32, f32), pw: f32) -> (f32, f32) {
+    rule.layers(index).skip(1).fold(base, |(l, r), layer| {
+        (
+            page_margin(layer.margin[3], pw).unwrap_or(l),
+            page_margin(layer.margin[1], pw).unwrap_or(r),
+        )
+    })
+}
+
+/// Per position, the margin box of the strongest `@page` rule for page
+/// `index` that has one there.
+fn page_boxes(rule: &css::PageRule, index: usize) -> [Option<&css::MarginBox>; 6] {
+    let mut shown = [None; 6];
+    for layer in rule.layers(index) {
+        for b in &layer.boxes {
+            if let Some(slot) = shown.get_mut(b.at) {
+                *slot = Some(b);
+            }
+        }
+    }
+    shown
+}
+
 /// Text of a page-margin box on page `page` of `pages`.
 fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
     content
@@ -122,12 +157,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     let (pw, ph) = styled.page.size.unwrap_or(opts.page_size);
     let [mt, mr, mb, ml] = std::array::from_fn(|i| {
         let along = if i % 2 == 0 { ph } else { pw };
-        match styled.page.margin[i] {
-            Some(Length::Pt(v)) => v,
-            Some(Length::Em(v) | Length::Rem(v)) => v * 12.0,
-            Some(Length::Percent(p)) => p * along / 100.0,
-            Some(Length::Auto) | None => opts.margin[i],
-        }
+        page_margin(styled.page.margin[i], along).unwrap_or(opts.margin[i])
     });
     let page_h = (ph - mt - mb).max(1.0);
     let lay = layout::layout(
@@ -256,6 +286,16 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
             page.extend(fixed.iter().cloned());
         }
     }
+    // `@page :left` / `:right` / `:first` left margins move the page area.
+    // ponytail: its width stays the one the plain @page margins give
+    for (p, items) in pages.iter_mut().enumerate() {
+        let dx = side_margins(&styled.page, p, (ml, mr), pw).0 - ml;
+        if dx != 0.0 {
+            for item in items.iter_mut() {
+                *item = item.shifted(dx, 0.0);
+            }
+        }
+    }
     Ok(Paged {
         pages,
         images: lay.images,
@@ -297,10 +337,10 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         .get(html::HTML)
         .cloned()
         .unwrap_or_else(style::Style::initial);
-    let boxes: Vec<_> = styled
-        .page
-        .boxes
-        .iter()
+    // Every margin box of every @page rule, styled once.
+    let rules = std::iter::once(&styled.page).chain(styled.page.selected.iter().map(|(_, r)| r));
+    let boxes: Vec<_> = rules
+        .flat_map(|r| r.boxes.iter())
         .map(|b| {
             let s = style::margin_box(&root, &b.decls);
             let font = layout::pick(&faces, &s.font_family, s.font_weight, s.italic);
@@ -310,7 +350,12 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     let count = pages.len();
     for (index, items) in pages.iter().enumerate() {
         doc.add_page(pw, ph);
-        for (b, s, font) in &boxes {
+        let (ml, mr) = side_margins(&styled.page, index, (ml, mr), pw);
+        let shown = page_boxes(&styled.page, index);
+        let page_boxes = boxes
+            .iter()
+            .filter(|(b, _, _)| shown.iter().flatten().any(|s| std::ptr::eq(*s, *b)));
+        for (b, s, font) in page_boxes {
             let text = margin_text(&b.content, index + 1, count);
             let Some(f) = opts
                 .fonts
@@ -507,6 +552,35 @@ mod tests {
                 assert!(text.starts_with(start), "{name}: page {n} is {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn page_selectors() {
+        let mut sheet = css::Sheet::default();
+        css::parse_sheet(
+            r#"@page { margin: 10pt 20pt; @bottom-center { content: counter(page) } @top-left { content: "Отчёт" } }
+               @page :first { @bottom-center { content: none } @top-left { content: "Титул" } }
+               @page :left { margin-left: 30pt; @bottom-left { content: "L" } }
+               @page :right { @bottom-right { content: "R" } }
+               @page chapter { margin: 0 } @page :blank { margin: 0 }"#,
+            &mut sheet,
+        );
+        let page = &sheet.page;
+        assert_eq!(page.selected.len(), 3);
+        let texts = |index: usize| -> Vec<String> {
+            page_boxes(page, index)
+                .iter()
+                .flatten()
+                .map(|b| margin_text(&b.content, index + 1, 9))
+                .filter(|t| !t.is_empty())
+                .collect()
+        };
+        // Pages count from 1, so the first is a right page.
+        assert_eq!(texts(0), ["Титул", "R"]);
+        assert_eq!(texts(1), ["Отчёт", "L", "2"]);
+        assert_eq!(texts(2), ["Отчёт", "3", "R"]);
+        assert_eq!(side_margins(page, 0, (20.0, 20.0), 100.0), (20.0, 20.0));
+        assert_eq!(side_margins(page, 1, (20.0, 20.0), 100.0), (30.0, 20.0));
     }
 
     #[test]

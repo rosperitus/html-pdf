@@ -28,6 +28,37 @@ pub struct PageRule {
     pub margin: [Option<Length>; 4],
     /// Headers and footers from `@top-left` .. `@bottom-right`.
     pub boxes: Vec<MarginBox>,
+    /// `@page :first`, `:left` and `:right` rules, over this one on the
+    /// pages they select; their sizes are ignored.
+    pub selected: Vec<(PageSide, PageRule)>,
+}
+
+/// Pages an `@page` pseudo-class selects; the first page is a right page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageSide {
+    First,
+    Left,
+    Right,
+}
+
+impl PageRule {
+    /// The rules that apply to page `index` (from 0), weakest first.
+    pub fn layers(&self, index: usize) -> impl Iterator<Item = &PageRule> {
+        let side = if index.is_multiple_of(2) {
+            PageSide::Right
+        } else {
+            PageSide::Left
+        };
+        let pick = move |want: PageSide| {
+            self.selected
+                .iter()
+                .filter(move |(s, _)| *s == want)
+                .map(|(_, r)| r)
+        };
+        std::iter::once(self)
+            .chain(pick(side))
+            .chain(pick(PageSide::First).filter(move |_| index == 0))
+    }
 }
 
 /// Positions of the supported page-margin boxes (CSS Paged Media §4.2).
@@ -580,8 +611,21 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
                 "media" if depth < MAX_NESTING && media_matches(cond) => {
                     parse_rules(body, sheet, depth + 1)
                 }
-                // ponytail: :first/:left/:right pages ignored, add with per-page styles in phase 4
                 "page" if cond.trim().is_empty() => parse_page(body, &mut sheet.page),
+                // ponytail: named pages and :blank are ignored
+                "page" => {
+                    let side = match cond.trim().to_ascii_lowercase().as_str() {
+                        ":first" => Some(PageSide::First),
+                        ":left" => Some(PageSide::Left),
+                        ":right" => Some(PageSide::Right),
+                        _ => None,
+                    };
+                    if let Some(side) = side {
+                        let mut rule = PageRule::default();
+                        parse_page(body, &mut rule);
+                        sheet.page.selected.push((side, rule));
+                    }
+                }
                 _ => {}
             }
             continue;

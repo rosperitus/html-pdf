@@ -257,7 +257,14 @@ letter, legal, ledger) and `landscape`. Headers and footers go in margin boxes:
   @top-right { content: "Quarterly report"; font-size: 8pt; color: gray }
   @bottom-center { content: "Page " counter(page) " of " counter(pages) }
 }
+@page :first { @top-right { content: none } }  /* a title page without the header */
 ```
+
+`@page :first`, `:left` and `:right` rules override the plain one on the pages they select;
+the first page is a right page. Their margin boxes replace the plain rule's box at the same
+position (`content: none` hides it), and their `margin-left` and `margin-right` move the page
+area, for mirrored margins. The width of the page area and the top and bottom margins always
+come from the plain `@page`; named pages and `:blank` are ignored.
 
 `break-before`, `break-after` and `break-inside` (and the older `page-break-*`) take `page`
 (`always`, `left` and `right` act as `page`) and `avoid`. Forced breaks work on blocks, table
