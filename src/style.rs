@@ -458,6 +458,8 @@ u, ins, a { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
 a { color: #0000ee }
 pre, code, kbd, samp, tt { font-family: monospace }
+sub { vertical-align: sub; font-size: smaller }
+sup { vertical-align: super; font-size: smaller }
 pre { white-space: pre }
 th { text-align: center }
 center { text-align: center }
@@ -969,7 +971,17 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Widows(n) => s.widows = *n,
         Decl::ListStyle(l) => s.list_style = *l,
         Decl::BorderBox(b) => s.border_box = *b,
-        Decl::VerticalAlign(v) => s.vertical_align = *v,
+        Decl::VerticalAlign(v) => {
+            s.vertical_align = match *v {
+                // ponytail: percentages are of the font size, not the line height
+                VerticalAlign::Shift(l) => VerticalAlign::Shift(Length::Pt(match size(l) {
+                    Size::Pt(p) => p,
+                    Size::Percent(p) => p * s.font_size / 100.0,
+                    Size::Auto => 0.0,
+                })),
+                v => v,
+            }
+        }
         Decl::BorderCollapse(c) => s.border_collapse = *c,
         Decl::BorderSpacing(h, v) => s.border_spacing = (abs(*h, em, rem), abs(*v, em, rem)),
         Decl::FlexDirection(d) => s.flex.direction = *d,

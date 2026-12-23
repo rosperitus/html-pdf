@@ -186,7 +186,15 @@ impl Ctx<'_> {
         let mut prev_space = true;
         let outer = std::mem::replace(&mut self.measuring, true);
         for &id in run {
-            self.collect(id, None, None, f32::INFINITY, &mut prev_space, &mut pieces);
+            self.collect(
+                id,
+                None,
+                None,
+                0.0,
+                f32::INFINITY,
+                &mut prev_space,
+                &mut pieces,
+            );
         }
         self.measuring = outer;
         let (mut min, mut max, mut line) = (0.0f32, 0.0f32, 0.0f32);
@@ -539,7 +547,7 @@ impl Ctx<'_> {
             let offset = match s.vertical_align {
                 VerticalAlign::Middle => (cell_h - l.h) / 2.0,
                 VerticalAlign::Bottom => cell_h - l.h,
-                VerticalAlign::Top | VerticalAlign::Baseline => 0.0,
+                _ => 0.0,
             }
             .max(0.0);
             let (dx, dy) = (l.x + l.inset.0, top + l.inset.1 + offset);

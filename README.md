@@ -211,7 +211,7 @@ or styles keep square corners), `width`,
 `line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
 alphabet of the word), `text-decoration` (underline,
-line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,
+line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`,
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
 **Flexbox and grid.** Flex rows: `flex-direction: row | row-reverse`, `flex-wrap`, `flex`,

@@ -407,6 +407,8 @@ struct Piece {
     /// The start (true) or end of inline box `node` with margin, border
     /// and padding that wide on that side.
     edge: Option<(bool, f32)>,
+    /// How far `vertical-align` raises the baseline.
+    rise: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1162,11 +1164,13 @@ impl<'a> Ctx<'a> {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn collect(
         &mut self,
         id: usize,
         bg: Option<Color>,
         link: Option<usize>,
+        rise: f32,
         avail: f32,
         prev_space: &mut bool,
         out: &mut Vec<Piece>,
@@ -1198,6 +1202,7 @@ impl<'a> Ctx<'a> {
                     image: None,
                     link,
                     edge: None,
+                    rise,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
                 for c in t.chars() {
@@ -1267,6 +1272,7 @@ impl<'a> Ctx<'a> {
                             image,
                             link,
                             edge: None,
+                            rise: rise + self.baseline_shift(id),
                         });
                         *prev_space = brk;
                     }
@@ -1277,6 +1283,7 @@ impl<'a> Ctx<'a> {
                 } else {
                     link
                 };
+                let rise = rise + self.baseline_shift(id);
                 let (ml, left) = inline_edge(s, avail, 3);
                 let (mr, right) = inline_edge(s, avail, 1);
                 let boxed = s.padding.iter().any(|p| *p != Size::Pt(0.0))
@@ -1299,13 +1306,14 @@ impl<'a> Ctx<'a> {
                     image: None,
                     link,
                     edge: Some((open, width)),
+                    rise,
                 };
                 if boxed {
                     out.push(edge(true, ml + left));
                 }
                 // ponytail: an `id` on an inline element is no link target; only blocks are
                 for &c in &node.children {
-                    self.collect(c, inner_bg, link, avail, prev_space, out);
+                    self.collect(c, inner_bg, link, rise, avail, prev_space, out);
                 }
                 if boxed {
                     out.push(edge(false, right + mr));
@@ -1323,7 +1331,7 @@ impl<'a> Ctx<'a> {
         self.static_pos = (x, flow.y + flow.collapsed());
         let first_pending = self.pending.len();
         for &id in run {
-            self.collect(id, None, self.link, w, &mut prev_space, &mut pieces);
+            self.collect(id, None, self.link, 0.0, w, &mut prev_space, &mut pieces);
         }
         let atoms = self.atoms(&pieces);
         let indent = match cs.text_indent {
@@ -1365,11 +1373,11 @@ impl<'a> Ctx<'a> {
                     .fold(strut, |(ab, be), p| {
                         // Images sit on the baseline.
                         if let Some((_, _, h)) = p.image {
-                            return (ab.max(h), be);
+                            return (ab.max(h + p.rise), be.max(-p.rise));
                         }
                         let s = self.style(p.node);
                         let (a, b) = self.metrics(p.font, s.font_size, s.line_height);
-                        (ab.max(a), be.max(b))
+                        (ab.max(a + p.rise), be.max(b - p.rise))
                     })
             })
             .collect();
@@ -1392,7 +1400,7 @@ impl<'a> Ctx<'a> {
         let mut end = self.static_pos;
         // Inline boxes open on the current line: node, left edge, whether
         // that edge is the box's own, first reserved item.
-        let mut open: Vec<(usize, f32, bool, usize)> = Vec::new();
+        let mut open: Vec<(usize, f32, bool, usize, f32)> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let (Some(&top), Some(&(above, below))) = (tops.get(i), heights.get(i)) else {
                 continue;
@@ -1417,7 +1425,7 @@ impl<'a> Ctx<'a> {
             };
             let mut pen = x + left + offset;
             for o in &mut open {
-                *o = (o.0, pen, false, self.reserve_decor(o.0));
+                *o = (o.0, pen, false, self.reserve_decor(o.0), o.4);
             }
             for group in line.atoms.chunk_by(|a, b| a.piece == b.piece) {
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
@@ -1431,11 +1439,13 @@ impl<'a> Ctx<'a> {
                 let Some(p) = pieces.get(first.piece) else {
                     continue;
                 };
+                let baseline = baseline - p.rise;
                 if let Some((start, width)) = p.edge {
                     let s = self.style(p.node);
                     if start {
                         let ml = inline_edge(s, w, 3).0;
-                        open.push((p.node, pen + ml, true, self.reserve_decor(p.node)));
+                        let at = self.reserve_decor(p.node);
+                        open.push((p.node, pen + ml, true, at, p.rise));
                     } else if let Some(k) = open.iter().rposition(|o| o.0 == p.node) {
                         let o = open.remove(k);
                         let mr = inline_edge(s, w, 1).0;
@@ -1471,7 +1481,7 @@ impl<'a> Ctx<'a> {
                 pen += width;
             }
             for &o in open.iter().rev() {
-                self.place_decor(o, pen, false, baseline, w);
+                self.place_decor(o, pen, false, baseline - o.4, w);
             }
             end = (pen, top);
             flow.y = baseline + below;
@@ -1490,6 +1500,22 @@ impl<'a> Ctx<'a> {
             }
         }
         true
+    }
+
+    /// How far element `id`'s own `vertical-align` raises its baseline above
+    /// its parent's (CSS 2.1 §10.8.1).
+    fn baseline_shift(&self, id: usize) -> f32 {
+        let parent = || {
+            let p = self.dom.nodes.get(id).and_then(|n| n.parent).unwrap_or(id);
+            self.style(p).font_size
+        };
+        match self.style(id).vertical_align {
+            // Close to what browsers use, from the parent's font size.
+            crate::css::VerticalAlign::Super => parent() / 3.0,
+            crate::css::VerticalAlign::Sub => -parent() / 5.0,
+            crate::css::VerticalAlign::Shift(Length::Pt(v)) => v,
+            _ => 0.0,
+        }
     }
 
     /// Reserves the items an inline box's decoration takes, under what
@@ -1517,7 +1543,7 @@ impl<'a> Ctx<'a> {
     /// moving the line, as in CSS.
     fn place_decor(
         &mut self,
-        (node, x, own_left, at): (usize, f32, bool, usize),
+        (node, x, own_left, at, _): (usize, f32, bool, usize, f32),
         end: f32,
         closed: bool,
         baseline: f32,
@@ -2582,6 +2608,26 @@ mod tests {
             .filter(|i| matches!(i, Item::Rect { w, color, .. } if *w > 0.0 && color.a > 0))
             .count();
         assert_eq!(lines, 2, "{t:?}");
+    }
+
+    #[test]
+    fn subscripts_and_superscripts() {
+        let l = lay(
+            "<p style='font-size: 15pt'>H<sub>2</sub>O m<sup>3</sup> x<span style='vertical-align: 2pt'>y</span></p>",
+            400.0,
+        );
+        let t = texts(&l);
+        let y = |s: &str| t.iter().find(|t| t.2 == s).map(|t| t.1).unwrap();
+        let base = y("H");
+        // A fifth and a third of the parent's 15pt, at 1/1.2 the size.
+        assert!((y("2") - (base + 3.0)).abs() < 0.01, "{t:?}");
+        assert!((y("3") - (base - 5.0)).abs() < 0.01, "{t:?}");
+        assert!((y("y") - (base - 2.0)).abs() < 0.01, "{t:?}");
+        let size = l.items.iter().find_map(|i| match i {
+            Item::Text { text, size, .. } if text == "2" => Some(*size),
+            _ => None,
+        });
+        assert_eq!(size, Some(12.5));
     }
 
     #[test]

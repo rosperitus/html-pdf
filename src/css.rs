@@ -265,12 +265,17 @@ pub enum Break {
     Avoid,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum VerticalAlign {
     Baseline,
     Top,
     Middle,
     Bottom,
+    /// Baseline lowered or raised for subscripts and superscripts.
+    Sub,
+    Super,
+    /// Baseline raised by a length; computed styles hold points.
+    Shift(Length),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1427,8 +1432,12 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             "top" | "text-top" => VerticalAlign::Top,
             "middle" => VerticalAlign::Middle,
             "bottom" | "text-bottom" => VerticalAlign::Bottom,
-            // ponytail: sub, super and lengths sit on the baseline
-            _ => VerticalAlign::Baseline,
+            "sub" => VerticalAlign::Sub,
+            "super" => VerticalAlign::Super,
+            v => match length(v) {
+                Some(l) => VerticalAlign::Shift(l),
+                None => VerticalAlign::Baseline,
+            },
         })),
         "border-collapse" => match value {
             "collapse" => one(Decl::BorderCollapse(true)),

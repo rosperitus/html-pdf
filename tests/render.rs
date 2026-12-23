@@ -101,6 +101,8 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<p>a<sup style='vertical-align:1e30pt'>b<sub style='vertical-align:-1e30pt'>c</sub></sup>\
+         <span style='vertical-align:-400%;font-size:1e9pt'>d</span><sup><sup><sup><img src=x></sup></sup></sup></p>",
         "<style>* { counter-reset: a 2147483647 b; counter-increment: a 2147483647 a -2147483648 }
          *::before { content: counters(a, '.', upper-roman) counter(b, bogus) counter() counters(a) counter(a,; }
          *::after { counter-reset: a; content: counters(a, \"\\\")\") }</style>
