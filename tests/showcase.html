@@ -108,6 +108,9 @@ p:empty { display: none }
   padding: 3pt 8pt; font-weight: bold; background: rgba(233, 247, 238, 0.8) }
 .signature { position: absolute; bottom: 6pt; right: 10pt; font-style: italic }
 .nudge { position: relative; left: 12pt; top: 2pt; color: #b8006b }
+.tag { background: #0a7d32; color: white; border-radius: 6pt; padding: 1pt 6pt; font-size: 8pt }
+kbd { border: 1pt solid #888; border-bottom-width: 2pt; border-radius: 3pt; padding: 0 3pt;
+      background: #f6f6f6; font-family: monospace; font-size: 8.5pt }
 .price::after { content: "\00a0₽"; color: #555 }
 .quote::before { content: "« " } .quote::after { content: " »" }
 .ext a[href^="http"]::after { content: " ↗"; font-size: 8pt }
@@ -426,6 +429,12 @@ fn main() {
 </table>
 <div class="capped">max-width: 260pt и margin: auto — блок по центру</div>
 <div class="tall">min-height: 50pt — блок выше своего текста</div>
+
+<h3>Строчные плашки</h3>
+<p>Статус заказа: <span class="tag">оплачен</span> <span class="tag" style="background:#b8006b">срочно</span>.
+Скопируйте сочетанием <kbd>Ctrl</kbd>+<kbd>C</kbd>. У строчных элементов работают отступы, рамки,
+фон и скругления; <span style="background:#fff3cd; border:1pt solid #e0a800; border-radius:3pt; padding:0 3pt">длинная
+выделенная фраза переносится вместе с рамкой и теряет её только на месте разрыва</span>.</p>
 
 <h3>::before и ::after</h3>
 <p class="ext">Цена: <b class="price">1 250</b>. <span class="quote">Цитата в кавычках из content</span>.

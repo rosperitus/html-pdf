@@ -101,6 +101,8 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<p style='width:1pt'><span style='padding:0 1e30pt;border:9pt solid red;border-radius:50%;margin:-1e9pt'>\
+         <b style='padding:inherit;border:inherit'><i style='padding:7%'>x</i></b> y</span></p>",
         "<style>*::before, *::after { content: attr(title) '\\' counter(x) attr(; display: table; float: left }
          ::before::after, :not(::before) {} </style><p title=t>a<br>b</p><table><tr><td>c</td></tr></table>",
         scoped_vars.as_str(),

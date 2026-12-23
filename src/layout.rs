@@ -404,6 +404,9 @@ struct Piece {
     image: Option<(usize, f32, f32)>,
     /// The enclosing `<a href>`.
     link: Option<usize>,
+    /// The start (true) or end of inline box `node` with margin, border
+    /// and padding that wide on that side.
+    edge: Option<(bool, f32)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -948,26 +951,8 @@ impl<'a> Ctx<'a> {
 
         // Reserve slots so backgrounds and borders paint under the content.
         let deco = self.items.len();
-        let bg = s.background;
-        let borders: Vec<usize> = (0..4).filter(|&i| s.border_width[i] > 0.0).collect();
-        let rounded = s.border_radius.iter().any(|r| *r != Size::Pt(0.0));
-        // Rounded borders of one color and solid style draw as one ring;
-        // others keep square corners.
-        let border_color = |side: usize| {
-            s.border_color
-                .get(side)
-                .copied()
-                .flatten()
-                .unwrap_or(s.color)
-        };
-        let ring = rounded
-            && !borders.is_empty()
-            && borders.iter().all(|&i| {
-                border_color(i) == border_color(borders[0])
-                    && s.border_style.get(i) == Some(&BorderStyle::Solid)
-            });
-        let border_slots = if ring { 1 } else { borders.len() };
-        let reserved = usize::from(bg.is_some()) + border_slots;
+        // Geometry does not change how many items the decoration takes.
+        let reserved = decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
         for _ in 0..reserved {
             self.items.push(Item::Rect {
                 x: 0.0,
@@ -1042,54 +1027,7 @@ impl<'a> Ctx<'a> {
         }
 
         let (bx, bw, bh) = (x + ml, bl + pl + width + pr + br, bottom - top);
-        let mut rects = Vec::with_capacity(reserved);
-        let radii = if rounded {
-            corner_radii(s.border_radius, bw, bh)
-        } else {
-            [0.0; 4]
-        };
-        if let Some(color) = bg {
-            rects.push(if rounded {
-                Item::Round {
-                    x: bx,
-                    y: top,
-                    w: bw,
-                    h: bh,
-                    radii,
-                    color,
-                    ring: None,
-                }
-            } else {
-                Item::Rect {
-                    x: bx,
-                    y: top,
-                    w: bw,
-                    h: bh,
-                    color,
-                }
-            });
-        }
-        if ring {
-            rects.push(Item::Round {
-                x: bx,
-                y: top,
-                w: bw,
-                h: bh,
-                radii,
-                color: border_color(borders[0]),
-                ring: Some([bt, br, bb, bl]),
-            });
-        }
-        for side in borders.into_iter().filter(|_| !ring) {
-            let color = s.border_color[side].unwrap_or(s.color);
-            let (x, y, w, h) = match side {
-                0 => (bx, top, bw, bt),
-                1 => (bx + bw - br, top, br, bh),
-                2 => (bx, bottom - bb, bw, bb),
-                _ => (bx, top, bl, bh),
-            };
-            rects.push(border(s.border_style[side], x, y, w, h, color));
-        }
+        let rects = decor(s, (bx, top, bw, bh), [false; 2]);
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
         }
@@ -1263,6 +1201,7 @@ impl<'a> Ctx<'a> {
                     brk,
                     image: None,
                     link,
+                    edge: None,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
                 for c in t.chars() {
@@ -1331,20 +1270,49 @@ impl<'a> Ctx<'a> {
                             brk,
                             image,
                             link,
+                            edge: None,
                         });
                         *prev_space = brk;
                     }
                     return;
                 }
-                let bg = s.background.or(bg);
                 let link = if el.tag == "a" && el.attr("href").is_some() {
                     Some(id)
                 } else {
                     link
                 };
+                let (ml, left) = inline_edge(s, avail, 3);
+                let (mr, right) = inline_edge(s, avail, 1);
+                let boxed = s.padding.iter().any(|p| *p != Size::Pt(0.0))
+                    || s.border_width.iter().any(|w| *w > 0.0)
+                    || ml != 0.0
+                    || mr != 0.0
+                    || (s.background.is_some()
+                        && s.border_radius.iter().any(|r| *r != Size::Pt(0.0)));
+                // A boxed element draws its own background, under its text.
+                let inner_bg = match (boxed, s.background) {
+                    (true, Some(_)) => None,
+                    (_, own) => own.or(bg),
+                };
+                let edge = |open, width| Piece {
+                    node: id,
+                    text: String::new(),
+                    font: 0,
+                    bg,
+                    brk: false,
+                    image: None,
+                    link,
+                    edge: Some((open, width)),
+                };
+                if boxed {
+                    out.push(edge(true, ml + left));
+                }
                 // ponytail: an `id` on an inline element is no link target; only blocks are
                 for &c in &node.children {
-                    self.collect(c, bg, link, avail, prev_space, out);
+                    self.collect(c, inner_bg, link, avail, prev_space, out);
+                }
+                if boxed {
+                    out.push(edge(false, right + mr));
                 }
             }
             _ => {}
@@ -1426,6 +1394,9 @@ impl<'a> Ctx<'a> {
 
         let mut placed: Vec<Option<(f32, f32)>> = vec![None; pieces.len()];
         let mut end = self.static_pos;
+        // Inline boxes open on the current line: node, left edge, whether
+        // that edge is the box's own, first reserved item.
+        let mut open: Vec<(usize, f32, bool, usize)> = Vec::new();
         for (i, line) in lines.iter().enumerate() {
             let (Some(&top), Some(&(above, below))) = (tops.get(i), heights.get(i)) else {
                 continue;
@@ -1449,6 +1420,9 @@ impl<'a> Ctx<'a> {
                 TextAlign::Justify => (0.0, 0.0),
             };
             let mut pen = x + left + offset;
+            for o in &mut open {
+                *o = (o.0, pen, false, self.reserve_decor(o.0));
+            }
             for group in line.atoms.chunk_by(|a, b| a.piece == b.piece) {
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
@@ -1461,6 +1435,19 @@ impl<'a> Ctx<'a> {
                 let Some(p) = pieces.get(first.piece) else {
                     continue;
                 };
+                if let Some((start, width)) = p.edge {
+                    let s = self.style(p.node);
+                    if start {
+                        let ml = inline_edge(s, w, 3).0;
+                        open.push((p.node, pen + ml, true, self.reserve_decor(p.node)));
+                    } else if let Some(k) = open.iter().rposition(|o| o.0 == p.node) {
+                        let o = open.remove(k);
+                        let mr = inline_edge(s, w, 1).0;
+                        self.place_decor(o, pen + width - mr, true, baseline, w);
+                    }
+                    pen += width;
+                    continue;
+                }
                 if let Some((image, w, h)) = p.image {
                     self.items.push(Item::Image {
                         x: pen,
@@ -1487,6 +1474,9 @@ impl<'a> Ctx<'a> {
                 }
                 pen += width;
             }
+            for &o in open.iter().rev() {
+                self.place_decor(o, pen, false, baseline, w);
+            }
             end = (pen, top);
             flow.y = baseline + below;
         }
@@ -1504,6 +1494,67 @@ impl<'a> Ctx<'a> {
             }
         }
         true
+    }
+
+    /// Reserves the items an inline box's decoration takes, under what
+    /// follows; returns the first.
+    fn reserve_decor(&mut self, node: usize) -> usize {
+        let at = self.items.len();
+        let n = decor(self.style(node), (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
+        let none = Item::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 0.0,
+            h: 0.0,
+            color: Color {
+                a: 0,
+                ..Color::BLACK
+            },
+        };
+        self.items.extend(std::iter::repeat_n(none, n));
+        at
+    }
+
+    /// Fills the items reserved for inline box `node` on a line at
+    /// `baseline`, from `x` to `end`; `closed` when `end` is its own edge.
+    /// Padding and borders spread above and below the text without
+    /// moving the line, as in CSS.
+    fn place_decor(
+        &mut self,
+        (node, x, own_left, at): (usize, f32, bool, usize),
+        end: f32,
+        closed: bool,
+        baseline: f32,
+        cw: f32,
+    ) {
+        let s = self.style(node);
+        let (asc, desc, _) = self
+            .fonts
+            .get(self.font_for(s))
+            .map_or((800.0, 200.0, 0.0), Font::vmetrics);
+        let em = s.font_size / 1000.0;
+        let pad = |i: usize| match s.padding.get(i) {
+            Some(Size::Pt(p)) => p.max(0.0),
+            Some(Size::Percent(p)) => (p * cw / 100.0).max(0.0),
+            _ => 0.0,
+        };
+        let [bt, _, bb, _] = s.border_width;
+        let top = baseline - asc * em - pad(0) - bt;
+        let bottom = baseline + desc * em + pad(2) + bb;
+        let items = decor(
+            s,
+            (x, top, (end - x).max(0.0), bottom - top),
+            [!own_left, !closed],
+        );
+        // Cutting edges never adds items, but stay inside the reservation.
+        let n = items
+            .len()
+            .min(decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len());
+        if let Some(slots) = self.items.get_mut(at..at + n) {
+            for (slot, item) in slots.iter_mut().zip(items) {
+                *slot = item;
+            }
+        }
     }
 
     fn emit_run(
@@ -1622,6 +1673,18 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width: 0.0,
                     kind: Kind::Break,
+                    hyphen: false,
+                });
+                continue;
+            }
+            if let Some((_, width)) = p.edge {
+                // Glued to the words around it, like a letter.
+                atoms.push(Atom {
+                    piece: i,
+                    start: 0,
+                    end: 0,
+                    width,
+                    kind: Kind::Word,
                     hyphen: false,
                 });
                 continue;
@@ -1824,7 +1887,7 @@ impl<'a> Ctx<'a> {
             return vec![atom];
         };
         let ls = self.style(p.node).letter_spacing;
-        let Some(text) = p.text.get(atom.start..atom.end) else {
+        let Some(text) = p.text.get(atom.start..atom.end).filter(|t| !t.is_empty()) else {
             return vec![atom];
         };
         let mut parts = Vec::new();
@@ -1993,6 +2056,109 @@ fn transform(text: &str, t: TextTransform, word_start: bool) -> std::borrow::Cow
 }
 
 /// A border side as a rectangle in `style`.
+/// Background and border items of a box styled `s` with border box
+/// `(x, y, w, h)`. `cut` drops the left and right edge, border and corners,
+/// where an inline box breaks across lines.
+fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<Item> {
+    let mut widths = s.border_width;
+    let mut radii = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+        corner_radii(s.border_radius, w, h)
+    } else {
+        [0.0; 4]
+    };
+    if cut[0] {
+        widths[3] = 0.0;
+        radii[0] = 0.0;
+        radii[3] = 0.0;
+    }
+    if cut[1] {
+        widths[1] = 0.0;
+        radii[1] = 0.0;
+        radii[2] = 0.0;
+    }
+    let rounded = s.border_radius.iter().any(|r| *r != Size::Pt(0.0));
+    let [bt, br, bb, bl] = widths;
+    let borders: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
+    let color = |side: usize| {
+        s.border_color
+            .get(side)
+            .copied()
+            .flatten()
+            .unwrap_or(s.color)
+    };
+    // Rounded borders of one color and solid style draw as one ring;
+    // others keep square corners.
+    let ring = rounded
+        && borders.first().is_some_and(|&f| {
+            borders.iter().all(|&i| {
+                color(i) == color(f) && s.border_style.get(i) == Some(&BorderStyle::Solid)
+            })
+        });
+    let mut out = Vec::new();
+    if let Some(bg) = s.background {
+        out.push(if rounded {
+            Item::Round {
+                x,
+                y,
+                w,
+                h,
+                radii,
+                color: bg,
+                ring: None,
+            }
+        } else {
+            Item::Rect {
+                x,
+                y,
+                w,
+                h,
+                color: bg,
+            }
+        });
+    }
+    if ring {
+        out.push(Item::Round {
+            x,
+            y,
+            w,
+            h,
+            radii,
+            color: borders.first().map_or(s.color, |&f| color(f)),
+            ring: Some(widths),
+        });
+        return out;
+    }
+    for side in borders {
+        let (bx, by, bw, bh) = match side {
+            0 => (x, y, w, bt),
+            1 => (x + w - br, y, br, h),
+            2 => (x, y + h - bb, w, bb),
+            _ => (x, y, bl, h),
+        };
+        let style = s
+            .border_style
+            .get(side)
+            .copied()
+            .unwrap_or(BorderStyle::Solid);
+        out.push(border(style, bx, by, bw, bh, color(side)));
+    }
+    out
+}
+
+/// Margin and border-plus-padding on `side` (1 right, 3 left) of an inline box.
+fn inline_edge(s: &Style, cw: f32, side: usize) -> (f32, f32) {
+    let pct = |v: Option<&Size>| match v {
+        Some(Size::Pt(p)) => *p,
+        Some(Size::Percent(p)) => p * cw / 100.0,
+        _ => 0.0,
+    };
+    let bw = s.border_width.get(side).copied().unwrap_or(0.0);
+    (
+        pct(s.margin.get(side)),
+        bw + pct(s.padding.get(side)).max(0.0),
+    )
+}
+
 fn border(style: BorderStyle, x: f32, y: f32, w: f32, h: f32, color: Color) -> Item {
     match style {
         BorderStyle::Dashed | BorderStyle::Dotted => Item::Dashed {
@@ -2359,6 +2525,52 @@ mod tests {
             .map(|t| t.1)
             .unwrap();
         assert!(after > 40.0, "{after}");
+    }
+
+    #[test]
+    fn inline_boxes() {
+        let l = lay(
+            "<p style='margin: 0'>a<span style='margin: 0 2pt; padding: 0 5pt; border: 1pt solid red; \
+             background: blue; border-radius: 3pt'>b</span>c</p>\
+             <p style='margin: 0; width: 60pt'><span style='background: blue; padding: 0 4pt'>one two three</span></p>",
+            200.0,
+        );
+        let t = texts(&l);
+        let x = |s: &str| t.iter().find(|t| t.2 == s).map(|t| t.0).unwrap();
+        let w = |s: &str| {
+            let f = Font::new(NOTO).unwrap();
+            f.measure(s, 12.0)
+        };
+        // Margin, border and padding push the text apart on both sides
+        // (the body has a 6pt margin).
+        assert!((x("b") - (6.0 + w("a") + 8.0)).abs() < 0.01, "{t:?}");
+        assert!((x("c") - (x("b") + w("b") + 8.0)).abs() < 0.01, "{t:?}");
+        // The background sits under the text, from border edge to border edge.
+        let rounds: Vec<(usize, f32, f32)> = l
+            .items
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| match it {
+                Item::Round {
+                    x, w, ring: None, ..
+                } => Some((i, *x, *w)),
+                _ => None,
+            })
+            .collect();
+        let b_index = l
+            .items
+            .iter()
+            .position(|i| matches!(i, Item::Text { text, .. } if text == "b"));
+        let &(at, bx, bw) = rounds.first().unwrap();
+        assert!(Some(at) < b_index);
+        assert!((bx - (6.0 + w("a") + 2.0)).abs() < 0.01 && (bw - (w("b") + 12.0)).abs() < 0.01);
+        // A box broken across lines gets one background per line.
+        let lines = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rect { w, color, .. } if *w > 0.0 && color.a > 0))
+            .count();
+        assert_eq!(lines, 2, "{t:?}");
     }
 
     #[test]

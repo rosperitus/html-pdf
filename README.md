@@ -172,6 +172,12 @@ Old presentational attributes act as author rules of lowest priority, as in brow
 `cellpadding` and `cellspacing` on tables, `align` on blocks and `<font color>`. That is
 enough for HTML email templates and other old table layouts.
 
+**Inline boxes.** `padding`, `border`, horizontal `margin`, `background` and `border-radius`
+on inline elements, for badges, `<kbd>` keys and highlighted code. Like in browsers, vertical
+padding and borders paint above and below the text without moving lines apart. A box broken
+across lines loses its border and corners where it breaks. Vertical margins of inline
+elements are ignored.
+
 **Generated content.** `::before` and `::after` (also with one colon) with `content` made of
 strings and `attr(name)`; they take any other property, so `content: ""; display: block;
 clear: both` clears floats. Counters other than the page ones in margin boxes are not
