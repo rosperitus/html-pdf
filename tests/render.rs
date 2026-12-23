@@ -101,6 +101,8 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<div style='overflow:hidden;height:-5pt;border-radius:1e30pt'><div style='overflow:clip;position:absolute'>a</div>\
+         <table><tr><td style='overflow:hidden;height:0'>b<div style='overflow:hidden;float:left'>c</div></td></tr></table></div>",
         "<div style='opacity:-1;opacity:NaN;opacity:1e40'><span style='opacity:.5'>a</span>\
          <img src=x style='opacity:0'><div style='position:fixed;opacity:.01'>b</div></div>",
         "<div style='box-shadow: 1e30pt -1e30pt 1e30pt -1e30pt rgba(0,0,0,.5); border-radius: 50%'>a</div>\

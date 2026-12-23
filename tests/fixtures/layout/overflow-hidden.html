@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="overflow: hidden on a block 40pt tall clips the lines below it, so text that would run onto a second page adds no page; the paragraph after it follows the block's own height">
+<meta name="pages" content="1">
+<meta name="page-1" content="One">
+<meta name="x" content="After 0">
+<style>
+@page { size: 200pt 100pt; margin: 0 }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p { margin: 0 }
+</style>
+<div style="overflow: hidden; height: 40pt"><p>One</p><p>Two</p><p>Three</p><p>Four</p><p>Five</p><p>Six</p><p>Seven</p></div>
+<p>After</p>

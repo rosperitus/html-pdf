@@ -85,9 +85,26 @@ pub enum Item {
         href: String,
     },
     /// Top of an element with an `id`, a target for `#id` links.
-    Anchor { y: f32, id: String },
+    Anchor {
+        y: f32,
+        id: String,
+    },
     /// Top of an `h1`–`h6`, an entry in the document outline.
-    Heading { y: f32, level: u8, text: String },
+    Heading {
+        y: f32,
+        level: u8,
+        text: String,
+    },
+    /// Items up to the matching [`Item::Unclip`] show only inside this
+    /// rounded rectangle: the padding box of an `overflow: hidden` block.
+    Clip {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [f32; 4],
+    },
+    Unclip,
 }
 
 impl Item {
@@ -99,11 +116,13 @@ impl Item {
             | Item::Text { x, y, .. }
             | Item::Image { x, y, .. }
             | Item::Dashed { x, y, .. }
-            | Item::Link { x, y, .. } => {
+            | Item::Link { x, y, .. }
+            | Item::Clip { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
             Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
+            Item::Unclip => {}
         }
         item
     }
@@ -119,7 +138,11 @@ impl Item {
             | Item::Text { color, .. }
             | Item::Dashed { color, .. } => scale(&mut color.a),
             Item::Image { alpha, .. } => scale(alpha),
-            Item::Link { .. } | Item::Anchor { .. } | Item::Heading { .. } => {}
+            Item::Link { .. }
+            | Item::Anchor { .. }
+            | Item::Heading { .. }
+            | Item::Clip { .. }
+            | Item::Unclip => {}
         }
     }
 }
@@ -1053,6 +1076,12 @@ impl<'a> Ctx<'a> {
                 color: Color::BLACK,
             });
         }
+        // ponytail: floats and positioned boxes inside paint later, unclipped
+        let clips = s.new_context[1];
+        let clip_at = self.items.len();
+        if clips {
+            self.items.push(Item::Unclip);
+        }
 
         let content_x = x + ml + bl + pl;
         if let Some((image, w, h)) = replaced {
@@ -1128,6 +1157,30 @@ impl<'a> Ctx<'a> {
         let rects = decor(s, (bx, top, bw, bh), [false; 2]);
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
+        }
+        if clips {
+            let [tl, tr, br_, bl_] = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+                corner_radii(s.border_radius, bw, bh)
+            } else {
+                [0.0; 4]
+            };
+            // The padding box: radii shrink by the border widths.
+            let radii = [
+                (tl - bt.max(bl)).max(0.0),
+                (tr - bt.max(br)).max(0.0),
+                (br_ - bb.max(br)).max(0.0),
+                (bl_ - bb.max(bl)).max(0.0),
+            ];
+            if let Some(slot) = self.items.get_mut(clip_at) {
+                *slot = Item::Clip {
+                    x: bx + bl,
+                    y: top + bt,
+                    w: (bw - bl - br).max(0.0),
+                    h: (bh - bt - bb).max(0.0),
+                    radii,
+                };
+            }
+            self.items.push(Item::Unclip);
         }
         if s.position != Position::Static {
             // Boxes positioned against this one, inside its padding box.

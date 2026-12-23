@@ -55,6 +55,8 @@ struct Page {
     alpha: u8,
     /// Link rectangles in PDF space: x0, y0, x1, y1.
     links: Vec<([f32; 4], Target)>,
+    /// Fill and alpha saved by each open clip's `q`, restored by its `Q`.
+    saved: Vec<(Option<Color>, u8)>,
 }
 
 impl Page {
@@ -112,7 +114,31 @@ impl<'f> Document<'f> {
             fill: None,
             alpha: 255,
             links: Vec::new(),
+            saved: Vec::new(),
         });
+    }
+
+    /// Clips what follows, until [`Document::unclip`], to a rounded rectangle.
+    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        page.saved.push((page.fill, page.alpha));
+        page.content.push_str("q ");
+        let height = page.height;
+        rounded_path(&mut page.content, height, x, y, w, h, radii);
+        page.content.push_str("W n\n");
+    }
+
+    /// Ends the innermost clip.
+    pub fn unclip(&mut self) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        if let Some((fill, alpha)) = page.saved.pop() {
+            page.content.push_str("Q\n");
+            (page.fill, page.alpha) = (fill, alpha);
+        }
     }
 
     /// Draws a run on the last page with its baseline starting at (`x`, `y`),

@@ -193,7 +193,10 @@ Styles are those of `list-style-type`. Lists still number their markers on their
 cells and flex items contain the floats inside them and keep their children's margins in, so
 the usual clearfix tricks work. Such boxes, tables, flex and grid containers and block images
 sit beside floats outside them, narrowed to the room left, or below them when the room is
-narrower than their content. `overflow` does not clip.
+narrower than their content. `overflow: hidden` (and `clip`, `auto`, `scroll`) clips the content
+to the padding box, rounded by `border-radius`: images in rounded cards, long lines, and lines
+below a set height, which then add no pages. Floats and positioned boxes inside paint later and
+are not clipped.
 
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable

@@ -69,6 +69,107 @@ impl<'a> Options<'a> {
     }
 }
 
+/// Items sorted onto pages, each page with the clips open around its items.
+struct Pager {
+    pages: Vec<Vec<Item>>,
+    /// Ids of the clips open on each page so far, outermost first.
+    clips: Vec<Vec<usize>>,
+    /// Clips open at this point of the item stream: id and [`Item::Clip`].
+    open: Vec<(usize, Item)>,
+    next_clip: usize,
+    /// Page-area origin on the page: left and top margins.
+    offset: (f32, f32),
+    page_h: f32,
+}
+
+impl Pager {
+    fn page(&self, y: f32) -> usize {
+        (y / self.page_h).floor().max(0.0) as usize
+    }
+
+    /// Whether clip `c` covers page `p`; an empty clip covers none.
+    fn reaches(&self, c: &Item, p: usize) -> bool {
+        match c {
+            Item::Clip { y, h, .. } if *h > 0.0 => {
+                (self.page(*y)..=self.page(y + h - 0.01)).contains(&p)
+            }
+            _ => false,
+        }
+    }
+
+    /// Puts `item`, in page-area coordinates, on page `p`, inside the clips
+    /// open now: those not yet open on the page open there first, cut to
+    /// the page, and those no longer open close.
+    fn put(&mut self, p: usize, item: Item) -> Result<()> {
+        if p >= MAX_PAGES {
+            return Err(Error::TooManyPages);
+        }
+        // Content on a page an open clip does not reach is clipped away;
+        // link targets and outline entries draw nothing and stay.
+        let ink = !matches!(item, Item::Anchor { .. } | Item::Heading { .. });
+        if ink && self.open.iter().any(|(_, c)| !self.reaches(c, p)) {
+            return Ok(());
+        }
+        if self.pages.len() <= p {
+            self.pages.resize_with(p + 1, Vec::new);
+            self.clips.resize_with(p + 1, Vec::new);
+        }
+        let (ml, mt) = self.offset;
+        let dy = mt - p as f32 * self.page_h;
+        let cuts: Vec<Item> = self.open.iter().map(|(_, c)| self.cut(c, p)).collect();
+        let (Some(list), Some(have)) = (self.pages.get_mut(p), self.clips.get_mut(p)) else {
+            return Ok(());
+        };
+        let same = have
+            .iter()
+            .zip(&self.open)
+            .take_while(|(a, (b, _))| *a == b)
+            .count();
+        while have.len() > same {
+            have.pop();
+            list.push(Item::Unclip);
+        }
+        for ((id, _), cut) in self.open.iter().zip(cuts).skip(same) {
+            list.push(cut.shifted(ml, dy));
+            have.push(*id);
+        }
+        list.push(item.shifted(ml, dy));
+        Ok(())
+    }
+
+    /// The part of clip `c` on page `p`, square where a page edge cuts it.
+    fn cut(&self, c: &Item, p: usize) -> Item {
+        let Item::Clip { x, y, w, h, radii } = *c else {
+            return c.clone();
+        };
+        let top = p as f32 * self.page_h;
+        let (y0, y1) = (y.max(top), (y + h).min(top + self.page_h));
+        let (first, last) = (y0 <= y + 0.01, y1 >= y + h - 0.01);
+        let [tl, tr, br, bl] = radii;
+        let keep = |r: f32, on: bool| if on { r } else { 0.0 };
+        Item::Clip {
+            x,
+            y: y0,
+            w,
+            h: (y1 - y0).max(0.0),
+            radii: [
+                keep(tl, first),
+                keep(tr, first),
+                keep(br, last),
+                keep(bl, last),
+            ],
+        }
+    }
+
+    /// The pages, with every clip closed.
+    fn finish(mut self) -> Vec<Vec<Item>> {
+        for (list, have) in self.pages.iter_mut().zip(&self.clips) {
+            list.extend(have.iter().map(|_| Item::Unclip));
+        }
+        self.pages
+    }
+}
+
 /// A page margin in points; `along` is the page side it is a percentage of.
 fn page_margin(len: Option<Length>, along: f32) -> Option<f32> {
     match len? {
@@ -171,18 +272,13 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
 
     // Items sorted onto pages; a rect crossing page boundaries is cut into pieces.
     let page = |y: f32| (y / page_h).floor().max(0.0) as usize;
-    let mut pages: Vec<Vec<Item>> = Vec::new();
-    let put = |pages: &mut Vec<Vec<Item>>, p: usize, item: Item| -> Result<()> {
-        if p >= MAX_PAGES {
-            return Err(Error::TooManyPages);
-        }
-        if pages.len() <= p {
-            pages.resize_with(p + 1, Vec::new);
-        }
-        if let Some(list) = pages.get_mut(p) {
-            list.push(item.shifted(ml, mt - p as f32 * page_h));
-        }
-        Ok(())
+    let mut pager = Pager {
+        pages: Vec::new(),
+        clips: Vec::new(),
+        open: Vec::new(),
+        next_clip: 0,
+        offset: (ml, mt),
+        page_h,
     };
     // Shadow pieces past the last page so far wait to see if content reaches it.
     let mut late = Vec::new();
@@ -198,7 +294,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                     if let Item::Rect { y, h, .. } | Item::Dashed { y, h, .. } = &mut piece {
                         (*y, *h) = (y0, y1 - y0);
                     }
-                    put(&mut pages, p, piece)?;
+                    pager.put(p, piece)?;
                 }
             }
             Item::Round {
@@ -247,27 +343,35 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                         }),
                         shadow,
                     };
-                    if shadow && p >= pages.len() {
+                    if shadow && p >= pager.pages.len() {
                         late.push((p, piece));
                     } else {
-                        put(&mut pages, p, piece)?;
+                        pager.put(p, piece)?;
                     }
                 }
             }
-            Item::Text { y, color, .. } if color.a > 0 => put(&mut pages, page(y), item)?,
+            Item::Text { y, color, .. } if color.a > 0 => pager.put(page(y), item)?,
             Item::Image { y, .. }
             | Item::Link { y, .. }
             | Item::Anchor { y, .. }
-            | Item::Heading { y, .. } => put(&mut pages, page(y), item)?,
+            | Item::Heading { y, .. } => pager.put(page(y), item)?,
+            Item::Clip { .. } => {
+                pager.open.push((pager.next_clip, item));
+                pager.next_clip += 1;
+            }
+            Item::Unclip => {
+                pager.open.pop();
+            }
             _ => {}
         }
     }
     for (p, piece) in late {
-        if let Some(list) = pages.get_mut(p) {
+        if let Some(list) = pager.pages.get_mut(p) {
             // Under everything else on the page.
             list.insert(0, piece.shifted(ml, mt - p as f32 * page_h));
         }
     }
+    let mut pages = pager.finish();
     if pages.is_empty() {
         pages.push(Vec::new());
     }
@@ -414,6 +518,8 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     radii,
                     alpha,
                 } => doc.image(*x, *y, *w, *h, *image, *radii, *alpha),
+                Item::Clip { x, y, w, h, radii } => doc.clip(*x, *y, *w, *h, *radii),
+                Item::Unclip => doc.unclip(),
                 Item::Link { x, y, w, h, href } => {
                     if let Some(target) = link_target(href, &anchors) {
                         doc.link(*x, *y, *w, *h, target);
@@ -552,6 +658,45 @@ mod tests {
                 assert!(text.starts_with(start), "{name}: page {n} is {text:?}");
             }
         }
+    }
+
+    #[test]
+    fn clips_balance_on_every_page() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let long = "word ".repeat(3000);
+        let src = format!(
+            "<div style='overflow: hidden; border-radius: 9pt'><div style='overflow: hidden'>{long}</div>\
+             <div style='float: left'>f</div></div><p>after</p>"
+        );
+        let paged = paginate(&src, &opts).unwrap();
+        assert!(paged.pages.len() > 2);
+        for (i, page) in paged.pages.iter().enumerate() {
+            let mut depth = 0i32;
+            for item in page {
+                match item {
+                    Item::Clip { .. } => depth += 1,
+                    Item::Unclip => depth -= 1,
+                    _ => {}
+                }
+                assert!(depth >= 0, "page {i}");
+            }
+            assert_eq!(depth, 0, "page {i}");
+        }
+        // Inner pages open both clips, square where the page cuts them.
+        let clips: Vec<[f32; 4]> = paged.pages[1]
+            .iter()
+            .filter_map(|i| match i {
+                Item::Clip { radii, .. } => Some(*radii),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(clips, [[0.0; 4], [0.0; 4]]);
+        let first = paged.pages[0].iter().find_map(|i| match i {
+            Item::Clip { radii, .. } => Some(*radii),
+            _ => None,
+        });
+        assert_eq!(first, Some([9.0, 9.0, 0.0, 0.0]));
     }
 
     #[test]
