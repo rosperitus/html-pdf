@@ -260,9 +260,12 @@ letter, legal, ledger) and `landscape`. Headers and footers go in margin boxes:
 ```
 
 `break-before`, `break-after` and `break-inside` (and the older `page-break-*`) take `page`
-and `avoid`. `orphans` and `widows` default to 2. Headings carry `break-after: avoid`: a heading
-that would end a page moves to the next one together with the block after it. Table rows never split, and rows from `thead`
-repeat at the top of each page.
+(`always`, `left` and `right` act as `page`) and `avoid`. Forced breaks work on blocks, table
+rows and row groups (`tbody`), and between items of a column flex container; as in browsers,
+inline elements and items of a flex row do not break. `orphans` and `widows` default to 2.
+Headings carry `break-after: avoid`: a heading that would end a page moves to the next one
+together with the block after it. Table rows never split, and rows from `thead` repeat at the
+top of each page.
 
 **Tables.** Column widths follow the content, as in browsers' automatic table layout; cell
 widths in points or percent are respected. `colspan`, `rowspan` and `caption` work.

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<meta name="description" content="break-before on a row, break-after on the row before, and break-before on a row group each start a new page, with the header row repeated on top; break-before on an item of a flex row is ignored, so both items stay on the last page">
+<meta name="pages" content="4">
+<meta name="page-1" content="Head Alpha">
+<meta name="page-2" content="Head Beta">
+<meta name="page-3" content="Head Gamma">
+<meta name="page-4" content="Head Delta">
+<meta name="row" content="Left Right">
+<style>
+@page { size: 300pt 300pt; margin: 20pt }
+body { margin: 0; font-size: 10pt }
+table { border-spacing: 0 }
+td { padding: 0 }
+</style>
+<table>
+  <thead><tr><td>Head</td></tr></thead>
+  <tbody>
+    <tr><td>Alpha</td></tr>
+    <tr style="break-before: page"><td>Beta</td></tr>
+    <tr style="page-break-after: always"><td>Beta2</td></tr>
+    <tr><td>Gamma</td></tr>
+  </tbody>
+  <tbody style="break-before: page">
+    <tr><td>Delta</td></tr>
+  </tbody>
+</table>
+<div style="display: flex"><div>Left</div><div style="break-before: page">Right</div></div>

@@ -408,8 +408,9 @@ impl Ctx<'_> {
             let crossing = flow.crosses(top, h);
             // Rows that end exactly at the bottom of a page break there too.
             let flush = flow.paged() && flow.at_page_top(top);
-            if r > nh && (crossing || flush) && h + header_h <= flow.page_h {
-                cursor = if crossing {
+            let forced = flow.paged() && !flow.at_page_top(top) && self.forced_row_break(&grid, r);
+            if r > nh && (crossing || flush || forced) && (forced || h + header_h <= flow.page_h) {
+                cursor = if crossing || forced {
                     flow.next_page(top)
                 } else {
                     flow.page_top(top)
@@ -449,6 +450,45 @@ impl Ctx<'_> {
             cursor = top + h;
         }
         flow.y = cursor + sv;
+    }
+
+    /// Whether a page break is forced before row `r`: by the row, the row
+    /// before it, or the row groups they start and end.
+    fn forced_row_break(&self, grid: &Grid, r: usize) -> bool {
+        let page = |id: usize, before: bool| {
+            let s = self.style(id);
+            (if before {
+                s.break_before
+            } else {
+                s.break_after
+            }) == crate::css::Break::Page
+        };
+        // The row group `row` starts (`first`) or ends, if any.
+        let group = |row: usize, first: bool| {
+            let parent = self.dom.nodes.get(row)?.parent?;
+            let siblings = &self.dom.nodes.get(parent)?.children;
+            let mut rows = siblings
+                .iter()
+                .copied()
+                .filter(|&c| self.style(c).display == Display::TableRow);
+            let edge = if first { rows.next() } else { rows.next_back() };
+            let grouped = matches!(
+                self.style(parent).display,
+                Display::TableRowGroup | Display::TableHeaderGroup | Display::TableFooterGroup
+            );
+            (grouped && edge == Some(row)).then_some(parent)
+        };
+        let Some(row) = grid.rows.get(r).map(|row| row.node) else {
+            return false;
+        };
+        let prev = r
+            .checked_sub(1)
+            .and_then(|p| grid.rows.get(p))
+            .map(|row| row.node);
+        page(row, true)
+            || group(row, true).is_some_and(|g| page(g, true))
+            || prev
+                .is_some_and(|p| page(p, false) || group(p, false).is_some_and(|g| page(g, false)))
     }
 
     /// Lays out a cell's content off-page at x = 0 of its content box.

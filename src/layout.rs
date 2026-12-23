@@ -914,7 +914,10 @@ impl<'a> Ctx<'a> {
     /// A block with its forced breaks and `break-inside: avoid`.
     fn block(&mut self, id: usize, x: f32, cw: f32, flow: &mut Flow) {
         let s = self.style(id);
-        if s.break_before == Break::Page {
+        // Items of a flex row sit side by side: no page break between them.
+        let in_row = self.flex_item == Some(id);
+        let forced = |b: Break| b == Break::Page && !in_row;
+        if forced(s.break_before) {
             flow.force_break();
         }
         if s.break_inside == Break::Avoid && flow.paged() && !self.retrying {
@@ -933,7 +936,7 @@ impl<'a> Ctx<'a> {
         } else {
             self.block_box(id, x, cw, flow);
         }
-        if s.break_after == Break::Page {
+        if forced(s.break_after) {
             flow.force_break();
         }
     }
