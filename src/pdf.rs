@@ -18,6 +18,21 @@ pub struct Document<'f> {
     fonts: Vec<FontUse<'f>>,
     images: Vec<Image>,
     pages: Vec<Page>,
+    outline: Vec<Bookmark>,
+}
+
+/// Where a link goes.
+pub enum Target {
+    Uri(String),
+    /// A page index and a y measured from its top.
+    Page(usize, f32),
+}
+
+struct Bookmark {
+    level: u8,
+    title: String,
+    page: usize,
+    y: f32,
 }
 
 struct FontUse<'f> {
@@ -31,6 +46,8 @@ struct Page {
     height: f32,
     content: String,
     fill: Option<Color>,
+    /// Link rectangles in PDF space: x0, y0, x1, y1.
+    links: Vec<([f32; 4], Target)>,
 }
 
 impl Page {
@@ -66,6 +83,7 @@ impl<'f> Document<'f> {
                 .collect(),
             images: Vec::new(),
             pages: Vec::new(),
+            outline: Vec::new(),
         }
     }
 
@@ -76,6 +94,7 @@ impl<'f> Document<'f> {
             height,
             content: String::new(),
             fill: None,
+            links: Vec::new(),
         });
     }
 
@@ -125,6 +144,25 @@ impl<'f> Document<'f> {
         );
     }
 
+    /// Makes the rectangle given by its top-left corner on the last page a link.
+    pub fn link(&mut self, x: f32, y: f32, w: f32, h: f32, target: Target) {
+        if let Some(page) = self.pages.last_mut() {
+            let bottom = page.height - y - h;
+            page.links.push(([x, bottom, x + w, bottom + h], target));
+        }
+    }
+
+    /// Adds an outline entry pointing at `y` on page `page`; deeper `level`s
+    /// nest under the preceding shallower entry.
+    pub fn bookmark(&mut self, level: u8, title: &str, page: usize, y: f32) {
+        self.outline.push(Bookmark {
+            level,
+            title: title.to_owned(),
+            page,
+            y,
+        });
+    }
+
     /// Registers an image; returns its index for [`image`](Self::image).
     pub fn add_image(&mut self, image: Image) -> usize {
         self.images.push(image);
@@ -153,13 +191,35 @@ impl<'f> Document<'f> {
         w.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
 
         // Fixed object numbers: 1 catalog, 2 page tree, 3 shared resources,
-        // then 5 per font, 2 per image (image, soft mask), 2 per page.
+        // then 5 per font, 2 per image (image, soft mask), 2 per page, one
+        // per link, the outline root and one per outline entry.
         let font_base = 4;
         let image_base = font_base + 5 * self.fonts.len();
         let page_base = image_base + 2 * self.images.len();
         let page_id = |i: usize| page_base + 2 * i;
+        let link_base = page_id(self.pages.len());
+        let outline_root = link_base + self.pages.iter().map(|p| p.links.len()).sum::<usize>();
+        // `[page /XYZ left top zoom]`; null keeps the viewer's current value.
+        let dest = |page: usize, y: f32| {
+            self.pages.get(page).map(|p| {
+                format!(
+                    "[{} 0 R /XYZ null {} null]",
+                    page_id(page),
+                    num(p.height - y)
+                )
+            })
+        };
 
-        w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        if self.outline.is_empty() {
+            w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        } else {
+            w.obj(
+                1,
+                &format!(
+                    "<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"
+                ),
+            );
+        }
 
         let kids: String = (0..self.pages.len())
             .map(|i| format!("{} 0 R ", page_id(i)))
@@ -207,12 +267,37 @@ impl<'f> Document<'f> {
             w.raw_stream(id, &dict, &img.data);
         }
 
+        let mut link_id = link_base;
         for (i, page) in self.pages.iter().enumerate() {
             let id = page_id(i);
+            let mut annots = String::new();
+            for ([x0, y0, x1, y1], target) in &page.links {
+                let action = match target {
+                    Target::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
+                    Target::Page(p, y) => format!("/Dest {}", dest(*p, *y).unwrap_or_default()),
+                };
+                w.obj(
+                    link_id,
+                    &format!(
+                        "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        num(*x0),
+                        num(*y0),
+                        num(*x1),
+                        num(*y1)
+                    ),
+                );
+                let _ = write!(annots, "{link_id} 0 R ");
+                link_id += 1;
+            }
+            let annots = if annots.is_empty() {
+                annots
+            } else {
+                format!(" /Annots [{annots}]")
+            };
             w.obj(
                 id,
                 &format!(
-                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources 3 0 R /Contents {} 0 R >>",
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources 3 0 R /Contents {} 0 R{annots} >>",
                     num(page.width),
                     num(page.height),
                     id + 1
@@ -221,8 +306,110 @@ impl<'f> Document<'f> {
             w.stream(id + 1, "", page.content.as_bytes());
         }
 
+        if !self.outline.is_empty() {
+            write_outline(&mut w, outline_root, &self.outline, dest);
+        }
+
         w.finish()
     }
+}
+
+/// Writes the outline root at object `root` and its entries after it (§12.3.3).
+/// Every entry is open, so each `/Count` is its number of descendants.
+fn write_outline(
+    w: &mut Writer,
+    root: usize,
+    entries: &[Bookmark],
+    dest: impl Fn(usize, f32) -> Option<String>,
+) {
+    let n = entries.len();
+    // Index `n` stands for the root.
+    let mut parent = vec![n; n];
+    let mut stack: Vec<usize> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        while stack
+            .last()
+            .is_some_and(|&t| entries.get(t).is_some_and(|p| p.level >= e.level))
+        {
+            stack.pop();
+        }
+        parent[i] = stack.last().copied().unwrap_or(n);
+        stack.push(i);
+    }
+    let mut first: Vec<Option<usize>> = vec![None; n + 1];
+    let mut last: Vec<Option<usize>> = vec![None; n + 1];
+    let mut prev: Vec<Option<usize>> = vec![None; n];
+    let mut next: Vec<Option<usize>> = vec![None; n];
+    let mut count = vec![0usize; n + 1];
+    for (i, &p) in parent.iter().enumerate() {
+        if let Some(l) = last[p] {
+            next[l] = Some(i);
+            prev[i] = Some(l);
+        } else {
+            first[p] = Some(i);
+        }
+        last[p] = Some(i);
+    }
+    for (i, &p) in parent.iter().enumerate().rev() {
+        count[p] += 1 + count[i];
+    }
+    let id = |i: usize| root + 1 + i;
+    let refs = |out: &mut String, key: &str, v: Option<usize>| {
+        if let Some(i) = v {
+            let _ = write!(out, " /{key} {} 0 R", id(i));
+        }
+    };
+    let mut body = format!("<< /Type /Outlines /Count {n}");
+    refs(&mut body, "First", first[n]);
+    refs(&mut body, "Last", last[n]);
+    body.push_str(" >>");
+    w.obj(root, &body);
+    for (i, e) in entries.iter().enumerate() {
+        let up = if parent[i] == n { root } else { id(parent[i]) };
+        let mut body = format!("<< /Title {} /Parent {up} 0 R", text_string(&e.title));
+        refs(&mut body, "Prev", prev[i]);
+        refs(&mut body, "Next", next[i]);
+        refs(&mut body, "First", first[i]);
+        refs(&mut body, "Last", last[i]);
+        if count[i] > 0 {
+            let _ = write!(body, " /Count {}", count[i]);
+        }
+        if let Some(d) = dest(e.page, e.y) {
+            let _ = write!(body, " /Dest {d}");
+        }
+        body.push_str(" >>");
+        w.obj(id(i), &body);
+    }
+}
+
+/// UTF-16BE hex string with a byte order mark (§7.9.2.2).
+fn text_string(s: &str) -> String {
+    let mut out = String::from("<FEFF");
+    for unit in s.encode_utf16() {
+        let _ = write!(out, "{unit:04X}");
+    }
+    out.push('>');
+    out
+}
+
+/// Literal string for a URI action: 7-bit ASCII (§12.6.4.7), so other bytes
+/// are percent-encoded.
+fn uri_string(uri: &str) -> String {
+    let mut out = String::from("(");
+    for b in uri.trim().bytes() {
+        match b {
+            b'(' | b')' | b'\\' => {
+                out.push('\\');
+                out.push(char::from(b));
+            }
+            0x21..=0x7e => out.push(char::from(b)),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out.push(')');
+    out
 }
 
 /// Writes the five objects of one font starting at object `id`.

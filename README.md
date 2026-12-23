@@ -6,7 +6,8 @@ a 424 KB WebAssembly module (170 KB gzipped) for Node.js and browsers.
 
 It targets documents: reports, invoices, articles. Text breaks into lines and pages, tables
 repeat their header on every page, and fonts are embedded as subsets, so a four-font document
-comes out at about 55 KB. On one core the native build renders a 792-page report (3.3 MB of
+comes out at about 55 KB. Links stay clickable, `href="#id"` jumps to the element
+with that id, and `h1`–`h6` become the PDF's bookmark outline. On one core the native build renders a 792-page report (3.3 MB of
 HTML) in 360 ms, about 2200 pages per second (`examples/bench.rs`).
 
 It is not a browser engine. There is no JavaScript, no flexbox, grid, floats or positioning,

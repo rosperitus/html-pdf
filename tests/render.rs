@@ -121,3 +121,28 @@ fn survives_hostile_tables() {
         render(&src, &opts).unwrap();
     }
 }
+
+#[test]
+fn links_and_outline() {
+    let opts = Options::new(vec![Font::new(NOTO).unwrap()]);
+    let src = r##"<h1>Отчёт</h1><p><a href="#end">to end</a> <a href=" https://example.com/я (1) ">ext</a>
+        <a href="javascript:alert(1)">js</a> <a href="#missing">missing</a></p>
+        <h2>Часть</h2><h3>Деталь</h3><h1 style="break-before: page" id="end">Конец</h1>"##;
+    let pdf = render(src, &opts).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Subtype /Link").count(), 2, "{text}");
+    assert!(text.contains("/URI (https://example.com/%D1%8F%20\\(1\\))"));
+    // "#end" goes to page 2, to the top of the h1 below its 0.67em margin.
+    assert!(text.contains("/Dest [11 0 R /XYZ null 797.46 null]"));
+    assert!(text.contains("/PageMode /UseOutlines"));
+    assert!(text.contains("<< /Type /Outlines /Count 4"));
+    // Отчёт holds Часть, which holds Деталь.
+    assert!(text.contains("/Title <FEFF041E0442044704510442>") && text.contains("/Count 2"));
+}
+
+#[test]
+fn no_outline_without_headings() {
+    let opts = Options::new(vec![Font::new(NOTO).unwrap()]);
+    let pdf = render("<p>x</p>", &opts).unwrap();
+    assert!(!find(&pdf, b"/Outlines") && !find(&pdf, b"/Annots"));
+}

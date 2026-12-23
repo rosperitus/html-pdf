@@ -185,7 +185,7 @@ impl Ctx<'_> {
         let mut pieces = Vec::new();
         let mut prev_space = true;
         for &id in run {
-            self.collect(id, None, f32::INFINITY, &mut prev_space, &mut pieces);
+            self.collect(id, None, None, f32::INFINITY, &mut prev_space, &mut pieces);
         }
         let (mut min, mut max, mut line) = (0.0f32, 0.0f32, 0.0f32);
         for a in self.atoms(&pieces) {

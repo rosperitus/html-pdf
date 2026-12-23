@@ -42,16 +42,32 @@ pub enum Item {
         h: f32,
         image: usize,
     },
+    /// Clickable area of an `<a href>`; `y` is the top edge.
+    Link {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        href: String,
+    },
+    /// Top of an element with an `id`, a target for `#id` links.
+    Anchor { y: f32, id: String },
+    /// Top of an `h1`–`h6`, an entry in the document outline.
+    Heading { y: f32, level: u8, text: String },
 }
 
 impl Item {
     pub fn shifted(&self, dx: f32, dy: f32) -> Item {
         let mut item = self.clone();
         match &mut item {
-            Item::Rect { x, y, .. } | Item::Text { x, y, .. } | Item::Image { x, y, .. } => {
+            Item::Rect { x, y, .. }
+            | Item::Text { x, y, .. }
+            | Item::Image { x, y, .. }
+            | Item::Link { x, y, .. } => {
                 *x += dx;
                 *y += dy;
             }
+            Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
         }
         item
     }
@@ -89,6 +105,7 @@ pub fn layout(
         image_ids: HashMap::new(),
         ordinal: 0,
         page_h: page_height,
+        link: None,
     };
     let mut flow = Flow {
         page_h: page_height,
@@ -231,6 +248,8 @@ struct Ctx<'a> {
     /// Number of the list item being laid out.
     ordinal: i64,
     page_h: f32,
+    /// The `<a href>` laid out as a block that encloses the current content.
+    link: Option<usize>,
 }
 
 /// Inline content after white-space processing: a text run or a forced break.
@@ -243,6 +262,8 @@ struct Piece {
     brk: bool,
     /// Image index, width and height for an `<img>`.
     image: Option<(usize, f32, f32)>,
+    /// The enclosing `<a href>`.
+    link: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -463,6 +484,13 @@ impl<'a> Ctx<'a> {
             _ => None,
         };
 
+        let outer_link = self.link;
+        if let Some(el) = self.dom.element(id)
+            && el.tag == "a"
+            && el.attr("href").is_some()
+        {
+            self.link = Some(id);
+        }
         flow.margin(mt);
         let slot = flow.open();
         if let Some((_, _, h)) = replaced {
@@ -524,6 +552,27 @@ impl<'a> Ctx<'a> {
         flow.y += pb + bb;
         let top = flow.top(slot);
         let bottom = flow.y.max(top);
+        self.link = outer_link;
+        if let Some(el) = self.dom.element(id) {
+            if let Some(anchor) = el.attr("id").filter(|v| !v.is_empty()) {
+                self.items.push(Item::Anchor {
+                    y: top,
+                    id: anchor.to_owned(),
+                });
+            }
+            if let Some(level) = heading_level(&el.tag) {
+                let mut text = String::new();
+                self.text_content(id, &mut text);
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                if !text.is_empty() {
+                    self.items.push(Item::Heading {
+                        y: top,
+                        level,
+                        text,
+                    });
+                }
+            }
+        }
 
         let (bx, bw, bh) = (x + ml, bl + pl + width + pr + br, bottom - top);
         let mut rects = Vec::with_capacity(reserved);
@@ -648,6 +697,7 @@ impl<'a> Ctx<'a> {
         &mut self,
         id: usize,
         bg: Option<Color>,
+        link: Option<usize>,
         avail: f32,
         prev_space: &mut bool,
         out: &mut Vec<Piece>,
@@ -676,6 +726,7 @@ impl<'a> Ctx<'a> {
                     bg,
                     brk,
                     image: None,
+                    link,
                 };
                 for c in t.chars() {
                     match c {
@@ -713,14 +764,21 @@ impl<'a> Ctx<'a> {
                             bg,
                             brk,
                             image,
+                            link,
                         });
                         *prev_space = brk;
                     }
                     return;
                 }
                 let bg = s.background.or(bg);
+                let link = if el.tag == "a" && el.attr("href").is_some() {
+                    Some(id)
+                } else {
+                    link
+                };
+                // ponytail: an `id` on an inline element is no link target; only blocks are
                 for &c in &node.children {
-                    self.collect(c, bg, avail, prev_space, out);
+                    self.collect(c, bg, link, avail, prev_space, out);
                 }
             }
             _ => {}
@@ -733,7 +791,7 @@ impl<'a> Ctx<'a> {
         let mut pieces = Vec::new();
         let mut prev_space = true;
         for &id in run {
-            self.collect(id, None, w, &mut prev_space, &mut pieces);
+            self.collect(id, None, self.link, w, &mut prev_space, &mut pieces);
         }
         let atoms = self.atoms(&pieces);
         let indent = match cs.text_indent {
@@ -818,6 +876,7 @@ impl<'a> Ctx<'a> {
                         h,
                         image,
                     });
+                    self.link_item(p, pen, baseline - h, w, h);
                     pen += w;
                     continue;
                 }
@@ -868,6 +927,7 @@ impl<'a> Ctx<'a> {
             word_spacing,
             text: text.to_owned(),
         });
+        self.link_item(p, x, baseline - asc * em, width, (asc + desc) * em);
         let mut line = |(offset, thickness): (f32, f32), below: bool| {
             let y = if below {
                 baseline + offset * em
@@ -887,6 +947,38 @@ impl<'a> Ctx<'a> {
         }
         if s.decoration.line_through {
             line(font.strikeout(), false);
+        }
+    }
+
+    fn link_item(&mut self, p: &Piece, x: f32, y: f32, w: f32, h: f32) {
+        let href = p
+            .link
+            .and_then(|a| self.dom.element(a))
+            .and_then(|e| e.attr("href"));
+        if let Some(href) = href {
+            self.items.push(Item::Link {
+                x,
+                y,
+                w,
+                h,
+                href: href.to_owned(),
+            });
+        }
+    }
+
+    /// Appends the text under `id`, skipping `display: none`.
+    fn text_content(&self, id: usize, out: &mut String) {
+        let Some(node) = self.dom.nodes.get(id) else {
+            return;
+        };
+        match &node.data {
+            NodeData::Text(t) => out.push_str(t),
+            NodeData::Element(_) if self.style(id).display == Display::None => {}
+            _ => {
+                for &c in &node.children {
+                    self.text_content(c, out);
+                }
+            }
         }
     }
 
@@ -1163,6 +1255,13 @@ fn place_lines(
     tops
 }
 
+fn heading_level(tag: &str) -> Option<u8> {
+    match tag.as_bytes() {
+        [b'h', d @ b'1'..=b'6'] => Some(d - b'0'),
+        _ => None,
+    }
+}
+
 /// Best face for a family list: first family present (else the first
 /// font's family), then matching style, then closest weight.
 pub fn pick(faces: &[(&str, u16, bool)], families: &[String], weight: u16, italic: bool) -> usize {
@@ -1301,6 +1400,33 @@ mod tests {
             &format!("{BODY}<div style='break-inside: avoid; height: 500pt'>x</div>"),
             50.0,
             50.0,
+        );
+    }
+
+    #[test]
+    fn link_areas() {
+        let l = lay(
+            r#"<p>a <a href="u">b <i>c</i></a></p><a href="v"><div>d</div></a><h2 id="h">  T  <span style="display:none">x</span>u </h2>"#,
+            300.0,
+        );
+        let links: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Link { href, w, .. } => Some((href.as_str(), *w > 0.0)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(links, [("u", true), ("u", true), ("v", true)]);
+        assert!(
+            l.items
+                .iter()
+                .any(|i| matches!(i, Item::Anchor { id, .. } if id == "h"))
+        );
+        assert!(
+            l.items
+                .iter()
+                .any(|i| matches!(i, Item::Heading { level: 2, text, .. } if text == "T u"))
         );
     }
 

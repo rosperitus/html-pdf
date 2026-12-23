@@ -76,6 +76,23 @@ fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
         .collect()
 }
 
+/// Where an `href` points: `#id` to an element on some page, anything else
+/// to a URI. Empty, unknown `#id` and `javascript:` links go nowhere.
+fn link_target(
+    href: &str,
+    anchors: &std::collections::HashMap<&str, (usize, f32)>,
+) -> Option<pdf::Target> {
+    let href = href.trim();
+    if let Some(id) = href.strip_prefix('#') {
+        return anchors.get(id).map(|&(p, y)| pdf::Target::Page(p, y));
+    }
+    let scheme = href.get(..11).unwrap_or("");
+    if href.is_empty() || scheme.eq_ignore_ascii_case("javascript:") {
+        return None;
+    }
+    Some(pdf::Target::Uri(href.to_owned()))
+}
+
 pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     if opts.fonts.is_empty() {
         return Err(Error::Font("no fonts given".into()));
@@ -138,12 +155,25 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                 }
             }
             Item::Text { y, color, .. } if color.a > 0 => put(page(y), item)?,
-            Item::Image { y, .. } => put(page(y), item)?,
+            Item::Image { y, .. }
+            | Item::Link { y, .. }
+            | Item::Anchor { y, .. }
+            | Item::Heading { y, .. } => put(page(y), item)?,
             _ => {}
         }
     }
     if pages.is_empty() {
         pages.push(Vec::new());
+    }
+
+    // `#id` targets; the first element with an id wins, as in a browser.
+    let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
+    for (p, items) in pages.iter().enumerate() {
+        for item in items {
+            if let Item::Anchor { y, id } = item {
+                anchors.entry(id.as_str()).or_insert((p, *y));
+            }
+        }
     }
 
     let mut doc = pdf::Document::new(&opts.fonts);
@@ -205,6 +235,13 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             match item {
                 Item::Rect { x, y, w, h, color } => doc.rect(*x, *y, *w, *h, *color),
                 Item::Image { x, y, w, h, image } => doc.image(*x, *y, *w, *h, *image),
+                Item::Link { x, y, w, h, href } => {
+                    if let Some(target) = link_target(href, &anchors) {
+                        doc.link(*x, *y, *w, *h, target);
+                    }
+                }
+                Item::Heading { y, level, text } => doc.bookmark(*level, text, index, *y),
+                Item::Anchor { .. } => {}
                 Item::Text {
                     x,
                     y,
