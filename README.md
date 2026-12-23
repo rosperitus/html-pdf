@@ -196,7 +196,8 @@ sit beside floats outside them, narrowed to the room left, or below them when th
 narrower than their content. `overflow: hidden` (and `clip`, `auto`, `scroll`) clips the content
 to the padding box, rounded by `border-radius`: images in rounded cards, long lines, and lines
 below a set height, which then add no pages. Floats and positioned boxes inside paint later and
-are not clipped.
+are not clipped. With `text-overflow: ellipsis` a line too wide for such a box ends in "…"
+(or "..." when the font lacks it), usually with `white-space: nowrap`.
 
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable

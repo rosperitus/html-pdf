@@ -477,7 +477,7 @@ struct Atom {
     width: f32,
     kind: Kind,
     /// Ends a line inside a word: a hyphen follows, counted in `width`.
-    hyphen: bool,
+    suffix: Option<&'static str>,
 }
 
 struct Line {
@@ -1514,7 +1514,12 @@ impl<'a> Ctx<'a> {
             let (l, r) = Self::band(&floats, x, w, y0, y0 + line_h);
             (l - x + first, r - l - first)
         };
-        let lines = self.break_lines(&pieces, atoms, &|i| line_box(i).1);
+        let mut lines = self.break_lines(&pieces, atoms, &|i| line_box(i).1);
+        if cs.text_overflow_ellipsis && cs.new_context[1] {
+            for (i, line) in lines.iter_mut().enumerate() {
+                self.ellipsize(&pieces, line, line_box(i).1);
+            }
+        }
         if lines.is_empty() {
             return false;
         }
@@ -1632,8 +1637,8 @@ impl<'a> Ctx<'a> {
                 };
                 let width = group.iter().map(|a| a.width).sum::<f32>()
                     + word_spacing * text.matches(' ').count() as f32;
-                if last.hyphen {
-                    let text = format!("{text}-");
+                if let Some(suffix) = last.suffix {
+                    let text = format!("{text}{suffix}");
                     self.emit_run(p, &text, pen, baseline, width, word_spacing);
                 } else {
                     self.emit_run(p, text, pen, baseline, width, word_spacing);
@@ -1855,7 +1860,7 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width: 0.0,
                     kind: Kind::Break,
-                    hyphen: false,
+                    suffix: None,
                 });
                 continue;
             }
@@ -1867,7 +1872,7 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width,
                     kind: Kind::Word,
-                    hyphen: false,
+                    suffix: None,
                 });
                 continue;
             }
@@ -1878,7 +1883,7 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width,
                     kind: Kind::Image,
-                    hyphen: false,
+                    suffix: None,
                 });
                 continue;
             }
@@ -1904,7 +1909,7 @@ impl<'a> Ctx<'a> {
                     end,
                     width,
                     kind,
-                    hyphen: false,
+                    suffix: None,
                 });
                 start = end;
             }
@@ -2022,6 +2027,82 @@ impl<'a> Ctx<'a> {
         lines
     }
 
+    /// Cuts a line wider than `room` so that it ends in an ellipsis and fits
+    /// (`text-overflow: ellipsis`).
+    fn ellipsize(&self, pieces: &[Piece], line: &mut Line, room: f32) {
+        if line.width <= room + EPS {
+            return;
+        }
+        let mut width = 0.0;
+        let mut kept = Vec::new();
+        for atom in std::mem::take(&mut line.atoms) {
+            let Some(p) = pieces.get(atom.piece) else {
+                continue;
+            };
+            let s = self.style(p.node);
+            let font = self.fonts.get(p.font);
+            let mark = if font.is_some_and(|f| f.glyph('…') != 0) {
+                "…"
+            } else {
+                "..."
+            };
+            let mark_w = self.measure(p.font, mark, s);
+            if width + atom.width + mark_w <= room + EPS || p.image.is_some() && kept.is_empty() {
+                width += atom.width;
+                kept.push(atom);
+                continue;
+            }
+            // The longest start of this atom that fits with the mark.
+            // ponytail: an image there is dropped and gets no mark
+            if p.image.is_some() || p.edge.is_some() {
+                break;
+            }
+            let text = p.text.get(atom.start..atom.end).unwrap_or_default();
+            let bounds: Vec<usize> = text.char_indices().map(|(i, _)| i).skip(1).collect();
+            let fits = |end: usize| {
+                let head = text.get(..end).unwrap_or_default();
+                width + self.measure(p.font, head, s) + mark_w <= room + EPS
+            };
+            let cut = bounds.partition_point(|&end| fits(end));
+            let end = if atom.kind == Kind::Word {
+                bounds
+                    .get(..cut)
+                    .and_then(|b| b.last())
+                    .copied()
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if end == 0 {
+                while kept.last().is_some_and(|a: &Atom| a.kind == Kind::Space) {
+                    if let Some(a) = kept.pop() {
+                        width -= a.width;
+                    }
+                }
+            }
+            let head = text.get(..end).unwrap_or_default();
+            let w = self.measure(p.font, head, s) + mark_w;
+            // Runs are drawn from their first atom's start to their last's
+            // end: an empty head goes right after the last word kept.
+            let start = match kept.last() {
+                Some(a) if end == 0 && a.piece == atom.piece => a.end,
+                _ => atom.start,
+            };
+            kept.push(Atom {
+                start,
+                end: start + end,
+                width: w,
+                kind: Kind::Word,
+                suffix: Some(mark),
+                ..atom
+            });
+            width += w;
+            break;
+        }
+        line.atoms = kept;
+        line.width = width;
+    }
+
     /// Splits `atom` at its last hyphenation point whose head, hyphen
     /// included, fits `room`.
     fn hyphenate(&self, pieces: &[Piece], atom: Atom, room: f32) -> Option<(Atom, Atom)> {
@@ -2046,7 +2127,7 @@ impl<'a> Ctx<'a> {
                     Atom {
                         end: atom.start + at,
                         width,
-                        hyphen: true,
+                        suffix: Some("-"),
                         ..atom
                     },
                     Atom {
@@ -2958,6 +3039,23 @@ mod tests {
             _ => None,
         });
         assert_eq!(bg, Some(128));
+    }
+
+    #[test]
+    fn ellipsis() {
+        let texts_at = |w: f32| {
+            let l = lay(
+                &format!(
+                    "<div style='overflow: hidden; white-space: nowrap; text-overflow: ellipsis; \
+                     width: {w}pt'>Ячейка с очень длинным текстом</div>"
+                ),
+                300.0,
+            );
+            texts(&l).iter().map(|t| t.2.to_owned()).collect::<Vec<_>>()
+        };
+        assert_eq!(texts_at(60.0), ["Ячейка…"]);
+        assert_eq!(texts_at(80.0), ["Ячейка с оч…"]);
+        assert_eq!(texts_at(300.0), ["Ячейка с очень длинным текстом"]);
     }
 
     #[test]

@@ -36,6 +36,8 @@ pub struct Style {
     pub box_shadow: Option<([f32; 4], Color)>,
     /// `opacity` of the element itself; descendants multiply it in.
     pub opacity: f32,
+    /// `text-overflow: ellipsis`: overflowing lines of a clipping block end in "…".
+    pub text_overflow_ellipsis: bool,
     pub width: Size,
     pub height: Size,
     pub float: Side,
@@ -144,6 +146,7 @@ impl Style {
             border_radius: [Size::Pt(0.0); 4],
             box_shadow: None,
             opacity: 1.0,
+            text_overflow_ellipsis: false,
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -198,6 +201,7 @@ impl Style {
             border_radius: [Size::Pt(0.0); 4],
             box_shadow: None,
             opacity: 1.0,
+            text_overflow_ellipsis: false,
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -922,6 +926,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
         Decl::Content(c) => s.content = c.clone(),
         Decl::Opacity(v) => s.opacity = *v,
+        Decl::TextOverflow(e) => s.text_overflow_ellipsis = *e,
         Decl::BoxShadow(shadow) => {
             s.box_shadow = shadow.map(|(lengths, c)| {
                 let pt = lengths.map(|l| match size(l) {

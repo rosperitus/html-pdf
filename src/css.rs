@@ -422,6 +422,8 @@ pub enum Decl {
     /// `display: flow-root` or an `overflow` other than `visible`: the box
     /// starts a block formatting context. Index 0 is display, 1 overflow.
     NewContext(usize, bool),
+    /// `text-overflow`: `ellipsis` (true) or `clip`.
+    TextOverflow(bool),
     /// `opacity`, from 0 to 1.
     Opacity(f32),
     /// `box-shadow`: offsets, blur, spread and color (`None` is currentcolor).
@@ -1384,6 +1386,13 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 Decl::MaxHeight(l)
             })
         }
+        // ponytail: a string value draws the plain ellipsis
+        "text-overflow" => match value {
+            "clip" => one(Decl::TextOverflow(false)),
+            "ellipsis" => one(Decl::TextOverflow(true)),
+            v if v.starts_with(['"', '\'']) => one(Decl::TextOverflow(true)),
+            _ => None,
+        },
         "opacity" => {
             let v = match value.strip_suffix('%') {
                 Some(p) => p.parse::<f32>().ok()? / 100.0,

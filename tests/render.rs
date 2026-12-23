@@ -101,6 +101,8 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<div style='overflow:hidden;text-overflow:ellipsis;text-overflow:\"x\";white-space:nowrap;width:0'>a<img src=x>b c</div>\
+         <div style='overflow:hidden;text-overflow:ellipsis;width:1pt;padding:0 1e9pt'><span style='padding:0 5pt;border:1pt solid'>wordwordword</span></div>",
         "<div style='overflow:hidden;height:-5pt;border-radius:1e30pt'><div style='overflow:clip;position:absolute'>a</div>\
          <table><tr><td style='overflow:hidden;height:0'>b<div style='overflow:hidden;float:left'>c</div></td></tr></table></div>",
         "<div style='opacity:-1;opacity:NaN;opacity:1e40'><span style='opacity:.5'>a</span>\
