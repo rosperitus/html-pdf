@@ -10,8 +10,8 @@ comes out at about 55 KB. Links stay clickable, `href="#id"` jumps to the elemen
 with that id, and `h1`–`h6` become the PDF's bookmark outline. On one core the native build renders a 792-page report (3.3 MB of
 HTML) in 360 ms, about 2200 pages per second (`examples/bench.rs`).
 
-It is not a browser engine. There is no JavaScript, no flexbox, grid, floats or positioning,
-and nothing is fetched from the network. See [Limitations](#limitations).
+It is not a browser engine. There is no JavaScript, no floats or positioning, flexbox and
+grid cover the common document layouts only, and nothing is fetched from the network. See [Limitations](#limitations).
 
 ## Rust
 
@@ -182,6 +182,14 @@ the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
+**Flexbox and grid.** Flex rows: `flex-direction: row | row-reverse`, `flex-wrap`, `flex`,
+`flex-grow/shrink/basis`, `flex-flow`, `justify-content`, `align-items`, `align-self`, `order`,
+`gap`, and `auto` margins that push items apart. Grids: `grid-template-columns` with lengths,
+`%`, `fr`, `auto`, `minmax()` and `repeat()` including `auto-fill`/`auto-fit`, `gap`, and
+`grid-column` with line numbers or `span`; rows are placed automatically. Each item lays out
+in its own column, so a tall item breaks across pages line by line and a short one is stretched
+to the height of its line.
+
 **Pages.** `@page { size; margin }` with named sizes (A3, A4, A5, B4, B5, letter, legal,
 ledger) and `landscape`. Headers and footers go in margin boxes:
 
@@ -213,8 +221,9 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
 
 ## Limitations
 
-- No flexbox, grid, floats, `position`, transforms or JavaScript. Page layouts built on
-  flexbox fall back to stacked blocks.
+- No floats, `position`, transforms or JavaScript. `flex-direction: column` lays out as
+  normal block flow; `grid-row`, `grid-template-rows`, named areas, `min-width`/`max-width`
+  and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).
 - A character missing from the chosen font draws as an empty box: there is no per-glyph

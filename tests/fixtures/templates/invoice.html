@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Счёт № 2024-117</title>
+<style>
+@page { size: A4; margin: 18mm 16mm }
+body { font-family: sans-serif; font-size: 10pt; color: #222; margin: 0 }
+.header { display: flex; justify-content: space-between; align-items: flex-start;
+          border-bottom: 2pt solid #2a5db0; padding-bottom: 10pt; margin-bottom: 18pt }
+.brand { font-size: 20pt; font-weight: bold; color: #2a5db0 }
+.brand small { display: block; font-size: 9pt; font-weight: normal; color: #666 }
+.meta { text-align: right }
+.meta div { margin-bottom: 2pt }
+.parties { display: flex; gap: 20pt; margin-bottom: 18pt }
+.party { flex: 1; background: #f4f6fa; padding: 10pt; border-radius: 4pt }
+.party h3 { margin: 0 0 6pt; font-size: 9pt; text-transform: uppercase; color: #666 }
+table { width: 100%; border-collapse: collapse }
+th { text-align: left; background: #2a5db0; color: white; padding: 6pt }
+td { padding: 6pt; border-bottom: 1pt solid #dde }
+tr:nth-child(even) td { background: #fafbfd }
+td.num, th.num { text-align: right }
+.summary { display: flex; margin-top: 14pt }
+.totals { margin-left: auto; width: 200pt }
+.totals div { display: flex; justify-content: space-between; padding: 3pt 0 }
+.totals .grand { border-top: 1pt solid #222; font-weight: bold; font-size: 12pt; margin-top: 4pt; padding-top: 6pt }
+.footer { margin-top: 30pt; display: grid; grid-template-columns: 1fr 1fr; gap: 20pt; font-size: 8.5pt; color: #555 }
+</style>
+</head>
+<body>
+<div class="header">
+  <div class="brand">Северный ветер<small>Студия веб-разработки</small></div>
+  <div class="meta">
+    <div><b>Счёт № 2024-117</b></div>
+    <div>от 23 декабря 2026 г.</div>
+    <div>Оплатить до 9 января 2027 г.</div>
+  </div>
+</div>
+<div class="parties">
+  <div class="party"><h3>Исполнитель</h3>ООО «Северный ветер»<br>ИНН 7701234567<br>Москва, ул. Тверская, 1</div>
+  <div class="party"><h3>Заказчик</h3>АО «Пример»<br>ИНН 7807654321<br>Санкт-Петербург, Невский пр., 10</div>
+</div>
+<table>
+  <thead><tr><th>Услуга</th><th class="num">Кол-во</th><th class="num">Цена</th><th class="num">Сумма</th></tr></thead>
+  <tbody>
+    <tr><td>Дизайн главной страницы</td><td class="num">1</td><td class="num">45 000 ₽</td><td class="num">45 000 ₽</td></tr>
+    <tr><td>Вёрстка шаблонов</td><td class="num">6</td><td class="num">8 000 ₽</td><td class="num">48 000 ₽</td></tr>
+    <tr><td>Интеграция с платёжным шлюзом</td><td class="num">1</td><td class="num">30 000 ₽</td><td class="num">30 000 ₽</td></tr>
+    <tr><td>Поддержка, часы</td><td class="num">12</td><td class="num">2 500 ₽</td><td class="num">30 000 ₽</td></tr>
+  </tbody>
+</table>
+<div class="summary">
+  <div class="totals">
+    <div><span>Итого без НДС</span><span>153 000 ₽</span></div>
+    <div><span>НДС 20%</span><span>30 600 ₽</span></div>
+    <div class="grand"><span>К оплате</span><span>183 600 ₽</span></div>
+  </div>
+</div>
+<div class="footer">
+  <div>Банк: ПАО «Банк», БИК 044525225, р/с 40702810000000000001</div>
+  <div>Вопросы по счёту: billing@example.com, +7 495 000-00-00</div>
+</div>
+</body>
+</html>

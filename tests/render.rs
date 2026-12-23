@@ -44,6 +44,18 @@ fn survives_hostile_input() {
         "<p>x</p>".repeat(100)
     );
     let keep_chain = "<h2>h</h2>".repeat(3000);
+    let deep_flex = format!(
+        "{}x",
+        "<div style='display: flex; padding: 1pt'><div style='flex: 1'>".repeat(120)
+    );
+    let many_items = format!(
+        "<div style='display: flex; flex-wrap: wrap'>{}</div>",
+        "<span style='width: 1pt'>a</span>".repeat(3000)
+    );
+    let grid = "<div style='display: grid; grid-template-columns: repeat(100000, 1fr) \
+                repeat(auto-fill, minmax(0, 1fr)); gap: -5pt'>\
+                <i style='grid-column: 99999 / -99999'>a</i><i style='grid-column: span 4000000000'>b</i>\
+                <i style='grid-column: -1 / 1'>c</i></div>";
     // Selectors that backtrack exponentially without match restarts.
     let siblings = format!(
         "<style>q ~ p ~ p ~ p ~ p ~ p {{ color: red }}</style>{}",
@@ -58,6 +70,9 @@ fn survives_hostile_input() {
         nested_avoid.as_str(),
         keep_chain.as_str(),
         siblings.as_str(),
+        deep_flex.as_str(),
+        many_items.as_str(),
+        grid,
         ancestors.as_str(),
         "<p style='font-size: 0'>x y z</p>",
         "<div style='width: 1pt'>abc def</div>",
@@ -156,4 +171,21 @@ fn no_outline_without_headings() {
     let opts = Options::new(vec![Font::new(NOTO).unwrap()]);
     let pdf = render("<p>x</p>", &opts).unwrap();
     assert!(!find(&pdf, b"/Outlines") && !find(&pdf, b"/Annots"));
+}
+
+#[test]
+fn renders_templates() {
+    let opts = Options::new(vec![Font::new(NOTO).unwrap()]);
+    for (name, pages) in [("invoice", 1), ("report", 3)] {
+        let path = format!(
+            "{}/tests/fixtures/templates/{name}.html",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let pdf = render(&std::fs::read_to_string(path).unwrap(), &opts).unwrap();
+        let count = format!("/Count {pages} >>");
+        assert!(
+            find(&pdf, count.as_bytes()),
+            "{name}: expected {pages} pages"
+        );
+    }
 }

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta name="description" content="Columns 100pt 1fr 1fr with a 10pt gap are 100, 70 and 70pt wide, starting at 0, 110 and 190pt; the fourth item starts row two">
+<meta name="pages" content="1">
+<meta name="row" content="C1 C2 C3">
+<meta name="x" content="C2 110">
+<meta name="x" content="C3 190">
+<meta name="x" content="C4 0">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<div style="display: grid; grid-template-columns: 100pt 1fr 1fr; gap: 10pt">
+<div>C1</div><div>C2</div><div>C3</div><div>C4</div><div>C5</div>
+</div>

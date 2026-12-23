@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="Three 50pt items with space-between leave 110pt, 55pt between neighbours: they start at 0, 105 and 210pt">
+<meta name="pages" content="1">
+<meta name="x" content="Aa 0">
+<meta name="x" content="Bb 105">
+<meta name="x" content="Cc 210">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<style>.r > div { width: 50pt }</style>
+<div class="r" style="display: flex; justify-content: space-between"><div>Aa</div><div>Bb</div><div>Cc</div></div>

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta name="description" content="grid-column: 1 / -1 makes the heading span the row; the items follow on the next row in two 130pt columns">
+<meta name="pages" content="1">
+<meta name="row" content="S1 S2">
+<meta name="x" content="Heading 0">
+<meta name="x" content="S3 0">
+<meta name="x" content="S2 130">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<div style="display: grid; grid-template-columns: 1fr 1fr">
+<h2 style="grid-column: 1 / -1; margin: 0; font-size: 10pt">Heading</h2><div>S1</div><div>S2</div><div>S3</div>
+</div>

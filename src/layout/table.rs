@@ -53,7 +53,7 @@ fn spacing(s: &Style) -> (f32, f32) {
 
 /// Column widths for `avail`: max widths plus a share of the extra when
 /// there is room, else interpolated between min and max, never below min.
-fn distribute(min: &[f32], max: &[f32], avail: f32) -> Vec<f32> {
+pub(super) fn distribute(min: &[f32], max: &[f32], avail: f32) -> Vec<f32> {
     let (smin, smax): (f32, f32) = (min.iter().sum(), max.iter().sum());
     if avail >= smax {
         let extra = avail - smax;
@@ -160,7 +160,7 @@ impl Ctx<'_> {
     }
 
     /// Min- and max-content widths of the content of a block container.
-    fn content_widths(&mut self, id: usize) -> (f32, f32) {
+    pub(super) fn content_widths(&mut self, id: usize) -> (f32, f32) {
         let dom = self.dom;
         let Some(node) = dom.nodes.get(id) else {
             return (0.0, 0.0);
@@ -181,7 +181,7 @@ impl Ctx<'_> {
     }
 
     // ponytail: words glued across elements ("a<b>b</b>") count as separate for min width
-    fn inline_widths(&mut self, run: &[usize]) -> (f32, f32) {
+    pub(super) fn inline_widths(&mut self, run: &[usize]) -> (f32, f32) {
         let mut pieces = Vec::new();
         let mut prev_space = true;
         for &id in run {
@@ -204,7 +204,7 @@ impl Ctx<'_> {
         (min, max.max(line))
     }
 
-    fn block_widths(&mut self, id: usize) -> (f32, f32) {
+    pub(super) fn block_widths(&mut self, id: usize) -> (f32, f32) {
         let s = self.style(id);
         let fixed = |v: Size| if let Size::Pt(p) = v { p } else { 0.0 };
         let edges =
@@ -218,6 +218,9 @@ impl Ctx<'_> {
             (w, w)
         } else if s.display == Display::Table {
             let (a, b) = self.table_widths(id);
+            (a + edges, b + edges)
+        } else if matches!(s.display, Display::Flex | Display::Grid) {
+            let (a, b) = self.flex_widths(id);
             (a + edges, b + edges)
         } else {
             let (a, b) = self.content_widths(id);

@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<meta name="description" content="Four 100pt items wrap two to a line; the third starts the second line at 0pt, 4pt below the first line's gap">
+<meta name="pages" content="1">
+<meta name="row" content="W1 W2">
+<meta name="row" content="W3 W4">
+<meta name="x" content="W2 100">
+<meta name="x" content="W3 0">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<style>.r > div { width: 100pt }</style>
+<div class="r" style="display: flex; flex-wrap: wrap; row-gap: 4pt"><div>W1</div><div>W2</div><div>W3</div><div>W4</div></div>

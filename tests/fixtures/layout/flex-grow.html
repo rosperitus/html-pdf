@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<meta name="description" content="flex: 1 and flex: 3 split the 260pt row a quarter and three quarters: the second item starts at 65pt">
+<meta name="pages" content="1">
+<meta name="row" content="One Two">
+<meta name="x" content="One 0">
+<meta name="x" content="Two 65">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<div style="display: flex"><div style="flex: 1">One</div><div style="flex: 3">Two</div></div>

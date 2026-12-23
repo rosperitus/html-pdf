@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<meta name="description" content="Three equal items with a 10pt gap are 80pt wide each and start at 0, 90 and 180pt">
+<meta name="pages" content="1">
+<meta name="x" content="G1 0">
+<meta name="x" content="G2 90">
+<meta name="x" content="G3 180">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<style>.r > div { flex: 1 }</style>
+<div class="r" style="display: flex; gap: 10pt"><div>G1</div><div>G2</div><div>G3</div></div>

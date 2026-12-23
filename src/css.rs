@@ -168,6 +168,8 @@ pub enum BorderStyle {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Inline,
+    Flex,
+    Grid,
     Block,
     InlineBlock,
     ListItem,
@@ -286,8 +288,91 @@ pub enum Decl {
     BorderCollapse(bool),
     /// Horizontal and vertical.
     BorderSpacing(Length, Length),
+    FlexDirection(FlexDirection),
+    /// `true` for `wrap` and `wrap-reverse`.
+    FlexWrap(bool),
+    JustifyContent(Justify),
+    AlignItems(Align),
+    /// `None` is `auto`: the container's `align-items`.
+    AlignSelf(Option<Align>),
+    FlexGrow(f32),
+    FlexShrink(f32),
+    FlexBasis(Length),
+    Order(i32),
+    RowGap(Length),
+    ColumnGap(Length),
+    GridColumns(Rc<GridTemplate>),
+    GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlexDirection {
+    Row,
+    RowReverse,
+    /// Also `column-reverse`; both lay out as normal block flow.
+    Column,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Justify {
+    Start,
+    End,
+    Center,
+    SpaceBetween,
+    SpaceAround,
+    SpaceEvenly,
+}
+
+/// `align-items` / `align-self`; `baseline` aligns as `start`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Align {
+    Stretch,
+    Start,
+    End,
+    Center,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrackSize {
+    /// `Length::Pt` or `Length::Percent` after the cascade.
+    Len(Length),
+    Fr(f32),
+    Auto,
+}
+
+/// One grid column: `max` alone, or `minmax(min, max)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Track {
+    pub min: Option<Length>,
+    pub max: TrackSize,
+}
+
+/// `grid-template-columns`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GridTemplate {
+    pub tracks: Vec<Track>,
+    /// `repeat(auto-fill | auto-fit, ...)`: where it goes in `tracks` and one repetition.
+    pub auto_repeat: Option<(usize, Vec<Track>)>,
+}
+
+/// `grid-column`: 1-based lines, negative from the end, or a span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridPlacement {
+    pub start: Option<i32>,
+    pub end: Option<i32>,
+    pub span: u32,
+}
+
+impl Default for GridPlacement {
+    fn default() -> Self {
+        GridPlacement {
+            start: None,
+            end: None,
+            span: 1,
+        }
+    }
 }
 
 /// Every longhand the cascade knows, for expanding `inherit` on shorthands.
@@ -990,8 +1075,224 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 .unwrap_or(ListStyle::Disc);
             one(Decl::ListStyle(t))
         }
+        "flex-direction" => one(Decl::FlexDirection(flex_direction(value)?)),
+        "flex-wrap" => one(Decl::FlexWrap(flex_wrap(value)?)),
+        "flex-flow" => {
+            let mut out = vec![
+                Decl::FlexDirection(FlexDirection::Row),
+                Decl::FlexWrap(false),
+            ];
+            for t in &tokens {
+                if let Some(d) = flex_direction(t) {
+                    out[0] = Decl::FlexDirection(d);
+                } else {
+                    out[1] = Decl::FlexWrap(flex_wrap(t)?);
+                }
+            }
+            Some(out)
+        }
+        "justify-content" => one(Decl::JustifyContent(match value {
+            "flex-start" | "start" | "left" | "normal" => Justify::Start,
+            "flex-end" | "end" | "right" => Justify::End,
+            "center" => Justify::Center,
+            "space-between" => Justify::SpaceBetween,
+            "space-around" => Justify::SpaceAround,
+            "space-evenly" => Justify::SpaceEvenly,
+            _ => return None,
+        })),
+        "align-items" => one(Decl::AlignItems(align(value)?)),
+        "align-self" if value == "auto" => one(Decl::AlignSelf(None)),
+        "align-self" => one(Decl::AlignSelf(Some(align(value)?))),
+        "flex-grow" => one(Decl::FlexGrow(factor(value)?)),
+        "flex-shrink" => one(Decl::FlexShrink(factor(value)?)),
+        "flex-basis" => one(Decl::FlexBasis(flex_basis(value)?)),
+        "flex" => {
+            let (grow, shrink, basis) = match tokens.as_slice() {
+                ["none"] => (0.0, 0.0, Length::Auto),
+                ["auto"] => (1.0, 1.0, Length::Auto),
+                ["initial"] => (0.0, 1.0, Length::Auto),
+                [a] => match factor(a) {
+                    Some(g) => (g, 1.0, Length::Percent(0.0)),
+                    None => (1.0, 1.0, flex_basis(a)?),
+                },
+                [a, b] => match factor(b) {
+                    Some(sh) => (factor(a)?, sh, Length::Percent(0.0)),
+                    None => (factor(a)?, 1.0, flex_basis(b)?),
+                },
+                [a, b, c] => (factor(a)?, factor(b)?, flex_basis(c)?),
+                _ => return None,
+            };
+            Some(vec![
+                Decl::FlexGrow(grow),
+                Decl::FlexShrink(shrink),
+                Decl::FlexBasis(basis),
+            ])
+        }
+        "order" => one(Decl::Order(value.parse().ok()?)),
+        "row-gap" => one(Decl::RowGap(gap(value)?)),
+        "column-gap" => one(Decl::ColumnGap(gap(value)?)),
+        "gap" | "grid-gap" => {
+            let (r, c) = match tokens.as_slice() {
+                [a] => (gap(a)?, gap(a)?),
+                [a, b] => (gap(a)?, gap(b)?),
+                _ => return None,
+            };
+            Some(vec![Decl::RowGap(r), Decl::ColumnGap(c)])
+        }
+        "grid-template-columns" => one(Decl::GridColumns(Rc::new(grid_template(value)?))),
+        "grid-column" => one(Decl::GridColumn(grid_placement(value)?)),
         _ => None,
     }
+}
+
+fn flex_direction(v: &str) -> Option<FlexDirection> {
+    Some(match v {
+        "row" => FlexDirection::Row,
+        "row-reverse" => FlexDirection::RowReverse,
+        "column" | "column-reverse" => FlexDirection::Column,
+        _ => return None,
+    })
+}
+
+fn flex_wrap(v: &str) -> Option<bool> {
+    match v {
+        "nowrap" => Some(false),
+        "wrap" | "wrap-reverse" => Some(true),
+        _ => None,
+    }
+}
+
+fn align(v: &str) -> Option<Align> {
+    Some(match v {
+        "stretch" | "normal" => Align::Stretch,
+        "flex-start" | "start" | "self-start" | "baseline" => Align::Start,
+        "flex-end" | "end" | "self-end" => Align::End,
+        "center" => Align::Center,
+        _ => return None,
+    })
+}
+
+/// A non-negative number: `flex-grow`, `flex-shrink`, `fr`.
+fn factor(v: &str) -> Option<f32> {
+    let n: f32 = v.parse().ok()?;
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+fn flex_basis(v: &str) -> Option<Length> {
+    match v {
+        "content" => Some(Length::Auto),
+        _ => non_negative(v),
+    }
+}
+
+fn gap(v: &str) -> Option<Length> {
+    match v {
+        "normal" => Some(Length::Pt(0.0)),
+        _ => non_negative(v).filter(|l| *l != Length::Auto),
+    }
+}
+
+/// Columns beyond this are dropped from `repeat()`.
+const MAX_TRACKS: usize = 1000;
+
+fn grid_template(v: &str) -> Option<GridTemplate> {
+    let mut t = GridTemplate::default();
+    for token in split_top(v, char::is_whitespace) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if let Some(args) = token
+            .strip_prefix("repeat(")
+            .and_then(|r| r.strip_suffix(')'))
+        {
+            let (count, list) = args.split_once(',')?;
+            let list = split_top(list, char::is_whitespace)
+                .into_iter()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(track)
+                .collect::<Option<Vec<_>>>()?;
+            if list.is_empty() {
+                return None;
+            }
+            match count.trim() {
+                "auto-fill" | "auto-fit" if t.auto_repeat.is_none() => {
+                    t.auto_repeat = Some((t.tracks.len(), list));
+                }
+                n => {
+                    let n: usize = n.parse().ok().filter(|n| *n > 0)?;
+                    for _ in 0..n.min(MAX_TRACKS / list.len()) {
+                        t.tracks.extend_from_slice(&list);
+                    }
+                }
+            }
+        } else {
+            t.tracks.push(track(token)?);
+        }
+        if t.tracks.len() > MAX_TRACKS {
+            return None;
+        }
+    }
+    (!t.tracks.is_empty() || t.auto_repeat.is_some()).then_some(t)
+}
+
+fn track(v: &str) -> Option<Track> {
+    if let Some(args) = v.strip_prefix("minmax(").and_then(|r| r.strip_suffix(')')) {
+        let (min, max) = args.split_once(',')?;
+        let min = match track_size(min.trim())? {
+            TrackSize::Len(l) => Some(l),
+            TrackSize::Auto => None,
+            TrackSize::Fr(_) => return None,
+        };
+        return Some(Track {
+            min,
+            max: track_size(max.trim())?,
+        });
+    }
+    Some(Track {
+        min: None,
+        max: track_size(v)?,
+    })
+}
+
+fn track_size(v: &str) -> Option<TrackSize> {
+    if let Some(fr) = v.strip_suffix("fr") {
+        return factor(fr).map(TrackSize::Fr);
+    }
+    match v {
+        "auto" | "min-content" | "max-content" => Some(TrackSize::Auto),
+        _ => match non_negative(v)? {
+            Length::Auto => Some(TrackSize::Auto),
+            l => Some(TrackSize::Len(l)),
+        },
+    }
+}
+
+fn grid_placement(v: &str) -> Option<GridPlacement> {
+    let line = |t: &str| t.trim().parse::<i32>().ok().filter(|n| *n != 0);
+    let span = |t: &str| {
+        t.trim()
+            .strip_prefix("span")
+            .and_then(|n| n.trim().parse::<u32>().ok())
+            .filter(|n| *n > 0)
+    };
+    let mut p = GridPlacement::default();
+    let (a, b) = match v.split_once('/') {
+        Some((a, b)) => (a.trim(), Some(b.trim())),
+        None => (v.trim(), None),
+    };
+    match (span(a), a) {
+        (Some(n), _) => p.span = n,
+        (None, "auto") => {}
+        (None, a) => p.start = Some(line(a)?),
+    }
+    match b.map(|b| (span(b), b)) {
+        None | Some((None, "auto")) => {}
+        Some((Some(n), _)) => p.span = n,
+        Some((None, b)) => p.end = Some(line(b)?),
+    }
+    Some(p)
 }
 
 /// Longhands covered by a property name, for `inherit`.
@@ -1119,9 +1420,11 @@ fn border_color(v: &str) -> Option<Option<Color>> {
 fn display(v: &str) -> Option<Display> {
     Some(match v {
         "inline" => Display::Inline,
-        // ponytail: flex and grid lay out as block
-        "block" | "flow-root" | "flex" | "grid" => Display::Block,
-        "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => Display::InlineBlock,
+        "block" | "flow-root" => Display::Block,
+        // ponytail: inline-flex and inline-grid lay out block-level
+        "flex" | "inline-flex" => Display::Flex,
+        "grid" | "inline-grid" => Display::Grid,
+        "inline-block" | "inline-table" => Display::InlineBlock,
         "list-item" => Display::ListItem,
         "table" => Display::Table,
         "table-row-group" => Display::TableRowGroup,

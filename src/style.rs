@@ -3,9 +3,10 @@
 use std::rc::Rc;
 
 use crate::css::{
-    self, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl, Decoration,
-    Display, FontWeight, Length, LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet,
-    TextAlign, VerticalAlign, WhiteSpace,
+    self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
+    Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Justify, Length,
+    LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet, TextAlign, Track, TrackSize,
+    VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -55,6 +56,46 @@ pub struct Style {
     pub border_collapse: bool,
     /// Horizontal and vertical, points.
     pub border_spacing: (f32, f32),
+    pub flex: FlexStyle,
+}
+
+/// Flex and grid properties, none inherited.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlexStyle {
+    pub direction: FlexDirection,
+    pub wrap: bool,
+    pub justify: Justify,
+    pub align_items: Align,
+    pub align_self: Option<Align>,
+    pub grow: f32,
+    pub shrink: f32,
+    pub basis: Size,
+    pub order: i32,
+    pub row_gap: Size,
+    pub column_gap: Size,
+    /// Track lengths are `Length::Pt` or `Length::Percent`.
+    pub columns: Rc<GridTemplate>,
+    pub column: GridPlacement,
+}
+
+impl Default for FlexStyle {
+    fn default() -> Self {
+        FlexStyle {
+            direction: FlexDirection::Row,
+            wrap: false,
+            justify: Justify::Start,
+            align_items: Align::Stretch,
+            align_self: None,
+            grow: 0.0,
+            shrink: 1.0,
+            basis: Size::Auto,
+            order: 0,
+            row_gap: Size::Pt(0.0),
+            column_gap: Size::Pt(0.0),
+            columns: Rc::default(),
+            column: GridPlacement::default(),
+        }
+    }
 }
 
 /// 16px, the browser default.
@@ -92,6 +133,7 @@ impl Style {
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
+            flex: FlexStyle::default(),
         }
     }
 
@@ -112,6 +154,7 @@ impl Style {
             break_after: Break::Auto,
             break_inside: Break::Auto,
             vertical_align: VerticalAlign::Baseline,
+            flex: FlexStyle::default(),
             ..parent.clone()
         }
     }
@@ -380,6 +423,40 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::VerticalAlign(v) => s.vertical_align = *v,
         Decl::BorderCollapse(c) => s.border_collapse = *c,
         Decl::BorderSpacing(h, v) => s.border_spacing = (abs(*h, em, rem), abs(*v, em, rem)),
+        Decl::FlexDirection(d) => s.flex.direction = *d,
+        Decl::FlexWrap(w) => s.flex.wrap = *w,
+        Decl::JustifyContent(j) => s.flex.justify = *j,
+        Decl::AlignItems(a) => s.flex.align_items = *a,
+        Decl::AlignSelf(a) => s.flex.align_self = *a,
+        Decl::FlexGrow(g) => s.flex.grow = *g,
+        Decl::FlexShrink(k) => s.flex.shrink = *k,
+        Decl::FlexBasis(l) => s.flex.basis = size(*l),
+        Decl::Order(o) => s.flex.order = *o,
+        Decl::RowGap(l) => s.flex.row_gap = size(*l),
+        Decl::ColumnGap(l) => s.flex.column_gap = size(*l),
+        Decl::GridColumns(t) => {
+            // Lengths in em resolve now, against this element's font size.
+            let pt = |l: Length| match size(l) {
+                Size::Pt(v) => Length::Pt(v),
+                Size::Percent(v) => Length::Percent(v),
+                Size::Auto => Length::Auto,
+            };
+            let fix = |t: &Track| Track {
+                min: t.min.map(pt),
+                max: match t.max {
+                    TrackSize::Len(l) => TrackSize::Len(pt(l)),
+                    other => other,
+                },
+            };
+            s.flex.columns = Rc::new(GridTemplate {
+                tracks: t.tracks.iter().map(fix).collect(),
+                auto_repeat: t
+                    .auto_repeat
+                    .as_ref()
+                    .map(|(at, list)| (*at, list.iter().map(fix).collect())),
+            });
+        }
+        Decl::GridColumn(p) => s.flex.column = *p,
         Decl::Inherit(name) => inherit_one(s, parent, name),
     }
 }

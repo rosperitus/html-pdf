@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<meta name="description" content="row-reverse starts at the right edge: the first 50pt item is at 210pt and the second at 160pt">
+<meta name="pages" content="1">
+<meta name="x" content="First 210">
+<meta name="x" content="Second 160">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<style>.r > div { width: 50pt }</style>
+<div class="r" style="display: flex; flex-direction: row-reverse"><div>First</div><div>Second</div></div>

@@ -321,15 +321,18 @@ mod tests {
             .join(" ")
     }
 
-    /// Every `tests/fixtures/paged/*.html` states its expectation twice: in
+    /// Every `tests/fixtures/layout/*.html` states its expectation twice: in
     /// words in `<meta name="description">`, and for this test in
-    /// `<meta name="pages">` (page count) and `<meta name="page-N">` (text
-    /// page N starts with).
+    /// `<meta name="pages">` (page count), `<meta name="page-N">` (text page
+    /// N starts with), `<meta name="x" content="Word 130">` (the first run
+    /// starting with Word is 130pt from the left of the content area) and
+    /// `<meta name="row" content="A B">` (runs starting with A and B share a
+    /// baseline).
     #[test]
-    fn paged_fixtures() {
+    fn layout_fixtures() {
         let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
         let opts = Options::new(vec![Font::new(noto).unwrap()]);
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/paged");
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/layout");
         let mut files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -348,11 +351,49 @@ mod tests {
                 .collect();
             let meta = |key: &str| metas.iter().find(|m| m.0 == key).map(|m| m.1);
             assert!(meta("description").is_some(), "{name}: no description");
-            let pages = paginate(&src, &opts).unwrap().pages;
+            let paged = paginate(&src, &opts).unwrap();
+            let left = paged.margin[3];
+            let pages = paged.pages;
+            // Page and position of the first run starting with `word`.
+            let find = |word: &str| {
+                pages.iter().enumerate().find_map(|(p, items)| {
+                    items.iter().find_map(|i| match i {
+                        Item::Text { x, y, text, .. } if text.trim_start().starts_with(word) => {
+                            Some((p, x - left, *y))
+                        }
+                        _ => None,
+                    })
+                })
+            };
             let want: usize = meta("pages")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or_else(|| panic!("{name}: no pages meta"));
             assert_eq!(pages.len(), want, "{name}: page count");
+            for (key, value) in &metas {
+                match *key {
+                    "x" => {
+                        let (word, want) = value.rsplit_once(' ').unwrap();
+                        let want: f32 = want.parse().unwrap();
+                        let (_, x, _) = find(word).unwrap_or_else(|| panic!("{name}: no {word}"));
+                        assert!(
+                            (x - want).abs() < 0.5,
+                            "{name}: {word} at x {x}, not {want}"
+                        );
+                    }
+                    "row" => {
+                        let at: Vec<_> = value
+                            .split(' ')
+                            .map(|w| find(w).unwrap_or_else(|| panic!("{name}: no {w}")))
+                            .collect();
+                        assert!(
+                            at.iter()
+                                .all(|a| a.0 == at[0].0 && (a.2 - at[0].2).abs() < 0.5),
+                            "{name}: {value} not on one line: {at:?}"
+                        );
+                    }
+                    _ => {}
+                }
+            }
             for (key, start) in &metas {
                 let Some(n) = key.strip_prefix("page-") else {
                     continue;

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta name="description" content="repeat(auto-fill, minmax(80pt, 1fr)) with a 10pt gap fits three 80pt columns in 260pt: they start at 0, 90 and 180pt">
+<meta name="pages" content="1">
+<meta name="x" content="F1 0">
+<meta name="x" content="F2 90">
+<meta name="x" content="F3 180">
+<meta name="x" content="F4 0">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(80pt, 1fr)); gap: 10pt">
+<div>F1</div><div>F2</div><div>F3</div><div>F4</div>
+</div>

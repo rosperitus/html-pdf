@@ -2,12 +2,14 @@
 //!
 //! Coordinates are points from the top-left of the content area, y downward.
 
+mod flex;
 mod table;
 
 use std::collections::HashMap;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, TextAlign, WhiteSpace,
+    BorderStyle, Break, Color, Display, FlexDirection, Length, LineHeight, ListStyle, TextAlign,
+    WhiteSpace,
 };
 use crate::font::Font;
 use crate::html::{Dom, NodeData};
@@ -118,6 +120,8 @@ pub fn layout(
         ordinal: 0,
         page_h: page_height,
         link: None,
+        flex_item: None,
+        last_box: BoxSlots::default(),
     };
     let mut flow = Flow {
         page_h: page_height,
@@ -269,6 +273,20 @@ struct Ctx<'a> {
     page_h: f32,
     /// The `<a href>` laid out as a block that encloses the current content.
     link: Option<usize>,
+    /// The flex or grid item being laid out: it fills the width it is given.
+    flex_item: Option<usize>,
+    /// Decoration slots and border-box top and bottom of the last block box.
+    last_box: BoxSlots,
+}
+
+/// Where a block box put its background and border rects, so a flex line
+/// can stretch them to its height.
+#[derive(Clone, Copy, Default)]
+struct BoxSlots {
+    deco: usize,
+    count: usize,
+    top: f32,
+    bottom: f32,
 }
 
 /// Inline content after white-space processing: a text run or a forced break.
@@ -478,6 +496,7 @@ impl<'a> Ctx<'a> {
         };
         let fixed = match (replaced, s.width) {
             (Some((_, w, _)), _) => Some(w),
+            (None, _) if self.flex_item == Some(id) => Some(avail),
             (None, Size::Auto) if is_table => Some(self.table_width(id, avail)),
             (None, Size::Auto) => None,
             (None, w) => Some(if s.border_box { pct(w) - edges } else { pct(w) }.max(0.0)),
@@ -552,6 +571,10 @@ impl<'a> Ctx<'a> {
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
             self.table(id, content_x, width, flow);
+        } else if s.display == Display::Flex && s.flex.direction != FlexDirection::Column {
+            self.flex(id, content_x, width, height, flow);
+        } else if s.display == Display::Grid {
+            self.css_grid(id, content_x, width, flow);
         } else {
             let lines = flow.line_tops.len();
             self.children(id, content_x, width, flow);
@@ -617,6 +640,12 @@ impl<'a> Ctx<'a> {
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
         }
+        self.last_box = BoxSlots {
+            deco,
+            count: reserved,
+            top,
+            bottom,
+        };
         flow.margin(mb);
         (top, bottom)
     }

@@ -1,0 +1,11 @@
+<!DOCTYPE html>
+<meta name="description" content="A 60pt item, a growing item and a 40pt item: the growing one takes the middle 160pt, so the last starts at 220pt">
+<meta name="pages" content="1">
+<meta name="x" content="Left 0">
+<meta name="x" content="Middle 60">
+<meta name="x" content="Right 220">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+</style>
+<div style="display: flex"><div style="width: 60pt">Left</div><div style="flex-grow: 1">Middle</div><div style="width: 40pt">Right</div></div>
