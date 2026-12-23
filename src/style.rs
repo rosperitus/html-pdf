@@ -35,6 +35,9 @@ pub struct Style {
     pub width: Size,
     pub height: Size,
     pub float: Side,
+    /// `display: flow-root` and a non-visible `overflow`, which start a
+    /// block formatting context that contains its floats.
+    pub new_context: [bool; 2],
     pub clear: Side,
     pub position: Position,
     /// `top`, `right`, `bottom`, `left`.
@@ -138,6 +141,7 @@ impl Style {
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
+            new_context: [false; 2],
             clear: Side::None,
             position: Position::Static,
             inset: [Size::Auto; 4],
@@ -189,6 +193,7 @@ impl Style {
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
+            new_context: [false; 2],
             clear: Side::None,
             position: Position::Static,
             inset: [Size::Auto; 4],
@@ -908,6 +913,11 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         }
         Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
         Decl::Content(c) => s.content = c.clone(),
+        Decl::NewContext(i, on) => {
+            if let Some(slot) = s.new_context.get_mut(*i) {
+                *slot = *on;
+            }
+        }
         Decl::Counters(kind, list) => {
             let mut all = s.counters.as_deref().cloned().unwrap_or_default();
             if let Some(slot) = all.get_mut(usize::from(*kind)) {

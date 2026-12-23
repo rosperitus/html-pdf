@@ -101,6 +101,8 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<table><tr><td><div style='float:left;height:1e30pt;position:relative'><span style='position:absolute'>a</span></div>\
+         <div style='overflow:hidden;display:flow-root'><i style='float:right;width:1e9pt'>b</i></div></td></tr></table>",
         "<p>a<sup style='vertical-align:1e30pt'>b<sub style='vertical-align:-1e30pt'>c</sub></sup>\
          <span style='vertical-align:-400%;font-size:1e9pt'>d</span><sup><sup><sup><img src=x></sup></sup></sup></p>",
         "<style>* { counter-reset: a 2147483647 b; counter-increment: a 2147483647 a -2147483648 }

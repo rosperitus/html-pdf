@@ -462,14 +462,25 @@ impl Ctx<'_> {
         let [bt, br, bb, bl] = s.border_width;
         let [pt, pr, pb, pl] = s.padding.map(pct);
         let inner = (w - bl - br - pl - pr).max(0.0);
+        // A cell is its own formatting context: its floats and positioned
+        // boxes stay inside, ordered within its items.
         let saved = std::mem::take(&mut self.items);
+        let floats = std::mem::take(&mut self.floats);
+        let positioned = std::mem::take(&mut self.positioned);
         let mut sub = Flow {
             page_h: f32::INFINITY,
             ..Flow::default()
         };
         self.children(cell.node, 0.0, inner, &mut sub);
-        let content = sub.y + sub.collapsed().max(0.0);
+        let content = self
+            .floats
+            .iter()
+            .map(|f| f.bottom)
+            .fold(sub.y + sub.collapsed().max(0.0), f32::max);
+        let inner_floats = std::mem::replace(&mut self.floats, floats);
+        let inner_positioned = std::mem::replace(&mut self.positioned, positioned);
         let items = std::mem::replace(&mut self.items, saved);
+        let items = super::paint_order(items, &inner_floats, &inner_positioned);
         let edges = bt + pt + pb + bb;
         let h = match s.height {
             Size::Pt(v) => (content + edges).max(if s.border_box { v } else { v + edges }),

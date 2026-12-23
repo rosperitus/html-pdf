@@ -173,11 +173,22 @@ pub fn layout(
             fixed: cx.fixed,
         };
     }
-    // Floats paint over the backgrounds of the blocks they overlap, and
-    // positioned boxes over everything.
-    let mut layer = vec![0u8; cx.items.len()];
-    let floats = cx.floats.iter().map(|f| (f.items, 1));
-    let positioned = cx.positioned.iter().map(|&r| (r, 2));
+    Layout {
+        items: paint_order(cx.items, &cx.floats, &cx.positioned),
+        images: cx.images,
+        fixed: cx.fixed,
+    }
+}
+
+/// `items` in painting order: floats over the backgrounds of the blocks
+/// they overlap, and positioned boxes over everything.
+fn paint_order(items: Vec<Item>, floats: &[FloatBox], positioned: &[(usize, usize)]) -> Vec<Item> {
+    if floats.is_empty() && positioned.is_empty() {
+        return items;
+    }
+    let mut layer = vec![0u8; items.len()];
+    let floats = floats.iter().map(|f| (f.items, 1));
+    let positioned = positioned.iter().map(|&r| (r, 2));
     for ((a, b), l) in floats.chain(positioned) {
         if let Some(slice) = layer.get_mut(a..b) {
             for v in slice {
@@ -185,13 +196,9 @@ pub fn layout(
             }
         }
     }
-    let mut items: Vec<(u8, Item)> = layer.into_iter().zip(cx.items).collect();
+    let mut items: Vec<(u8, Item)> = layer.into_iter().zip(items).collect();
     items.sort_by_key(|(l, _)| *l);
-    Layout {
-        items: items.into_iter().map(|(_, item)| item).collect(),
-        images: cx.images,
-        fixed: cx.fixed,
-    }
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Tolerance for float comparisons against page boundaries.
@@ -945,11 +952,16 @@ impl<'a> Ctx<'a> {
                 flow.move_to_next_page(start);
             }
         }
-        if bt > 0.0 || pt > 0.0 || height.is_some() {
+        // A new block formatting context keeps its children's margins in.
+        // ponytail: it does not narrow beside outside floats as CSS 2.1 §9.5 wants
+        let context =
+            s.new_context.contains(&true) || s.float != Side::None || self.flex_item == Some(id);
+        if bt > 0.0 || pt > 0.0 || height.is_some() || context {
             flow.resolve();
         }
         flow.y += bt + pt;
         let content_top = flow.y;
+        let floats_before = self.floats.len();
 
         // Reserve slots so backgrounds and borders paint under the content.
         let deco = self.items.len();
@@ -994,6 +1006,12 @@ impl<'a> Ctx<'a> {
             }
         }
 
+        if context {
+            // Grows to hold the floats inside it.
+            flow.resolve();
+            let floats = self.floats.get(floats_before..).unwrap_or_default();
+            flow.y = floats.iter().map(|f| f.bottom).fold(flow.y, f32::max);
+        }
         if let Some(h) = height {
             flow.resolve();
             flow.y = content_top + h;
@@ -2628,6 +2646,41 @@ mod tests {
             _ => None,
         });
         assert_eq!(size, Some(12.5));
+    }
+
+    #[test]
+    fn contexts_contain_floats() {
+        let float = "<div style='float: left; width: 10pt; height: 40pt'></div>";
+        for wrap in [
+            "<div style='overflow: hidden'>{f}</div>",
+            "<div style='display: flow-root'>{f}</div>",
+            "<table><tr><td>{f}</td></tr></table>",
+            "<div style='display: flex'><div>{f}</div></div>",
+        ] {
+            let l = lay(
+                &format!(
+                    "{}<p style='margin: 0'>after</p>",
+                    wrap.replace("{f}", float)
+                ),
+                200.0,
+            );
+            let y = texts(&l)
+                .iter()
+                .find(|t| t.2 == "after")
+                .map(|t| t.1)
+                .unwrap();
+            assert!(y > 46.0, "{wrap}: {y}");
+        }
+        // A plain block lets the float hang out: the text flows beside it.
+        let l = lay(
+            &format!("<div>{float}</div><p style='margin: 0'>after</p>"),
+            200.0,
+        );
+        let t = texts(&l);
+        assert!(
+            t.iter().any(|t| t.2 == "after" && t.0 > 15.9 && t.1 < 40.0),
+            "{t:?}"
+        );
     }
 
     #[test]

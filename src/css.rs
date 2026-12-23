@@ -388,6 +388,9 @@ pub enum Decl {
     /// `counter-reset` (0), `counter-set` (1) or `counter-increment` (2):
     /// counter names and values.
     Counters(u8, Vec<(String, i64)>),
+    /// `display: flow-root` or an `overflow` other than `visible`: the box
+    /// starts a block formatting context. Index 0 is display, 1 overflow.
+    NewContext(usize, bool),
     /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
     Content(Option<Rc<[Content]>>),
     /// A custom property `--name: value`.
@@ -1226,7 +1229,16 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             let (w, s, c) = border(&tokens)?;
             Some((0..4).flat_map(|i| border_decls(i, w, s, c)).collect())
         }
-        "display" => one(Decl::Display(display(value)?)),
+        "display" => Some(vec![
+            Decl::Display(display(value)?),
+            Decl::NewContext(0, value == "flow-root"),
+        ]),
+        // ponytail: overflow does not clip; the box only contains its floats
+        "overflow" | "overflow-x" | "overflow-y" => match value {
+            "visible" => one(Decl::NewContext(1, false)),
+            "hidden" | "clip" | "auto" | "scroll" | "overlay" => one(Decl::NewContext(1, true)),
+            _ => None,
+        },
         "position" => one(Decl::Position(match value {
             "static" | "sticky" => Position::Static,
             "relative" => Position::Relative,

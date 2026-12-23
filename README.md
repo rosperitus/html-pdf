@@ -189,6 +189,11 @@ and `counters(name, ".", style)` in `content`, scoped as in CSS Lists 3: numbere
 Styles are those of `list-style-type`. Lists still number their markers on their own: the
 `list-item` counter is not exposed.
 
+**Formatting contexts.** `overflow` other than `visible`, `display: flow-root`, floats, table
+cells and flex items contain the floats inside them and keep their children's margins in, so
+the usual clearfix tricks work. `overflow` does not clip, and such a box does not narrow
+beside floats outside it.
+
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable
 may refer to others, and cycles or missing variables without a fallback drop the
