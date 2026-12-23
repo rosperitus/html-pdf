@@ -226,8 +226,10 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).
-- A character missing from the chosen font draws as an empty box: there is no per-glyph
-  fallback to another font yet, so emoji and arrows need a font that contains them.
+- A character missing from the chosen font is drawn from another of the given fonts that has
+  it, closest in weight and style; only when none has it does it draw as an empty box. Color
+  emoji fonts (CBDT, COLR) are not supported. Fonts that end up drawing nothing are not
+  embedded, so it costs nothing to pass a symbol font just in case.
 - No text shaping: no ligatures, kerning or complex scripts (Arabic, Devanagari). Latin,
   Cyrillic and Greek render correctly. Lines break at spaces only; there is no hyphenation.
 - `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;

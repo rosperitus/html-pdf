@@ -189,3 +189,12 @@ fn renders_templates() {
         );
     }
 }
+
+#[test]
+fn unused_fonts_are_not_embedded() {
+    let fonts = vec![Font::new(NOTO).unwrap(), Font::new(NOTO).unwrap()];
+    let pdf = render("<p>x</p>", &Options::new(fonts)).unwrap();
+    let text = String::from_utf8_lossy(&pdf);
+    assert_eq!(text.matches("/Subtype /Type0").count(), 1);
+    assert!(text.contains("/Font << /F0 ") && !text.contains("/F1 "));
+}

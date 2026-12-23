@@ -41,6 +41,8 @@ struct FontUse<'f> {
     font: &'f Font<'f>,
     /// Glyphs drawn with this font and the character each one came from.
     used: BTreeMap<u16, char>,
+    /// Some text was drawn with it, if only `.notdef`; unused fonts are left out.
+    drawn: bool,
 }
 
 struct Page {
@@ -87,6 +89,7 @@ impl<'f> Document<'f> {
                 .map(|font| FontUse {
                     font,
                     used: BTreeMap::new(),
+                    drawn: false,
                 })
                 .collect(),
             images: Vec::new(),
@@ -115,6 +118,7 @@ impl<'f> Document<'f> {
             return;
         };
         page.set_fill(run.color, &mut self.alphas);
+        f.drawn = true;
         let _ = write!(
             page.content,
             "BT /F{} {} Tf {} {} Td [<",
@@ -287,6 +291,7 @@ impl<'f> Document<'f> {
         );
 
         let fonts: String = (0..self.fonts.len())
+            .filter(|&i| self.fonts.get(i).is_some_and(|f| f.drawn))
             .map(|i| format!("/F{i} {} 0 R ", font_base + 5 * i))
             .collect();
         let images: String = (0..self.images.len())
@@ -305,7 +310,8 @@ impl<'f> Document<'f> {
             &format!("<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> >>"),
         );
 
-        for (i, f) in self.fonts.iter().enumerate() {
+        // Object numbers of unused fonts stay free in the xref table.
+        for (i, f) in self.fonts.iter().enumerate().filter(|(_, f)| f.drawn) {
             write_font(&mut w, font_base + 5 * i, i, f);
         }
 
@@ -772,7 +778,11 @@ mod tests {
     fn widths_group_consecutive_ids() {
         let font = Font::new(NOTO).unwrap();
         let used = BTreeMap::from([(3, ' '), (4, '!'), (10, 'x')]);
-        let w = widths(&FontUse { font: &font, used });
+        let w = widths(&FontUse {
+            font: &font,
+            used,
+            drawn: true,
+        });
         assert!(
             w.starts_with("[0 [")
                 && w.contains("] 3 [")

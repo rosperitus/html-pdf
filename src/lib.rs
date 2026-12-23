@@ -38,7 +38,9 @@ pub type Loader<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
 pub struct Options<'a> {
     /// Fonts to lay out with. CSS `font-family` picks among them by family
     /// name; families not found here, including generic ones like
-    /// `sans-serif`, fall back to the family of the first font.
+    /// `sans-serif`, fall back to the family of the first font. A character
+    /// the chosen font lacks comes from another font here that has it, and
+    /// fonts that draw nothing are left out of the PDF.
     pub fonts: Vec<Font<'a>>,
     /// Page width and height in points, unless the document sets `@page { size }`.
     pub page_size: (f32, f32),

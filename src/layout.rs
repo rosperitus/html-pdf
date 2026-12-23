@@ -360,6 +360,25 @@ impl<'a> Ctx<'a> {
         pick(&self.faces, &s.font_family, s.font_weight, s.italic)
     }
 
+    /// `primary` if it has a glyph for `c`, else the font that does with the
+    /// closest style and weight; `primary` again when none has it.
+    fn font_for_char(&self, primary: usize, c: char) -> usize {
+        let fonts = self.fonts;
+        let has = |f: &Font| f.glyph(c) != 0;
+        let Some(p) = fonts.get(primary) else {
+            return primary;
+        };
+        if has(p) || c.is_control() {
+            return primary;
+        }
+        fonts
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| has(f))
+            .min_by_key(|(_, f)| (f.italic != p.italic, f.weight.abs_diff(p.weight)))
+            .map_or(primary, |(i, _)| i)
+    }
+
     fn is_block(&self, id: usize) -> bool {
         match self.dom.nodes.get(id).map(|n| &n.data) {
             Some(NodeData::Element(_)) => match self.style(id).display {
@@ -756,7 +775,8 @@ impl<'a> Ctx<'a> {
         let s = self.style(id);
         match &node.data {
             NodeData::Text(t) => {
-                let font = self.font_for(s);
+                let primary = self.font_for(s);
+                let mut font = primary;
                 let ws = s.white_space;
                 let collapse = matches!(
                     ws,
@@ -767,7 +787,7 @@ impl<'a> Ctx<'a> {
                     WhiteSpace::Pre | WhiteSpace::PreWrap | WhiteSpace::PreLine
                 );
                 let mut text = String::new();
-                let piece = |text: String, brk| Piece {
+                let piece = |text: String, font: usize, brk| Piece {
                     node: id,
                     text,
                     font,
@@ -777,10 +797,20 @@ impl<'a> Ctx<'a> {
                     link,
                 };
                 for c in t.chars() {
+                    // A character the font lacks starts a run in one that has it.
+                    if !c.is_whitespace() {
+                        let f = self.font_for_char(primary, c);
+                        if f != font {
+                            if !text.is_empty() {
+                                out.push(piece(std::mem::take(&mut text), font, false));
+                            }
+                            font = f;
+                        }
+                    }
                     match c {
                         '\n' if newlines => {
-                            out.push(piece(std::mem::take(&mut text), false));
-                            out.push(piece(String::new(), true));
+                            out.push(piece(std::mem::take(&mut text), font, false));
+                            out.push(piece(String::new(), font, true));
                             *prev_space = true;
                         }
                         '\r' => {}
@@ -798,7 +828,7 @@ impl<'a> Ctx<'a> {
                         }
                     }
                 }
-                out.push(piece(text, false));
+                out.push(piece(text, font, false));
             }
             NodeData::Element(el) if s.display != Display::None => {
                 let brk = el.tag == "br";
@@ -1490,6 +1520,36 @@ mod tests {
             .collect();
         // top, right, bottom, left
         assert_eq!(kinds, [Some(false), Some(false), None, Some(true)]);
+    }
+
+    #[test]
+    fn fallback_font_per_character() {
+        // The subset has no cmap, so it maps no character: everything visible
+        // falls back to the full font, and spaces stay in the current run.
+        let subset = crate::subset::subset(NOTO, [0, 1]).unwrap();
+        let fonts = [Font::new(&subset).unwrap(), Font::new(NOTO).unwrap()];
+        let dom = html::parse("<p>ab cd</p>");
+        let styled = style::cascade(&dom, &|_| None);
+        let l = layout(&dom, &styled.styles, &fonts, 300.0, f32::INFINITY, &|_| {
+            None
+        });
+        let runs: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { font, text, .. } => Some((*font, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs, [(1, "ab cd")]);
+        // A character no font has stays in the primary font.
+        let fonts = [Font::new(NOTO).unwrap()];
+        let dom = html::parse("<p>a\u{1F600}</p>");
+        let styled = style::cascade(&dom, &|_| None);
+        let l = layout(&dom, &styled.styles, &fonts, 300.0, f32::INFINITY, &|_| {
+            None
+        });
+        assert_eq!(texts(&l).len(), 1);
     }
 
     #[test]
