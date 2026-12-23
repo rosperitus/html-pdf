@@ -1147,11 +1147,7 @@ impl<'a> Ctx<'a> {
             ListStyle::Disc => bullet(&['•', '·']),
             ListStyle::Circle => bullet(&['◦', '○', '•']),
             ListStyle::Square => bullet(&['▪', '■', '•']),
-            ListStyle::Decimal => format!("{ordinal}. "),
-            ListStyle::LowerAlpha => format!("{}. ", alpha(ordinal).to_lowercase()),
-            ListStyle::UpperAlpha => format!("{}. ", alpha(ordinal)),
-            ListStyle::LowerRoman => format!("{}. ", roman(ordinal).to_lowercase()),
-            ListStyle::UpperRoman => format!("{}. ", roman(ordinal)),
+            numeric => format!("{}. ", counter_text(ordinal, numeric)),
         };
         let width = self.measure(font, &text, s);
         self.items.push(Item::Text {
@@ -1923,6 +1919,21 @@ impl<'a> Ctx<'a> {
             ..atom
         });
         parts
+    }
+}
+
+/// `n` written in counter style `style`, as `counter()` shows it.
+pub(crate) fn counter_text(n: i64, style: ListStyle) -> String {
+    match style {
+        ListStyle::None => String::new(),
+        ListStyle::Disc => "•".into(),
+        ListStyle::Circle => "◦".into(),
+        ListStyle::Square => "▪".into(),
+        ListStyle::Decimal => n.to_string(),
+        ListStyle::LowerAlpha => alpha(n).to_lowercase(),
+        ListStyle::UpperAlpha => alpha(n),
+        ListStyle::LowerRoman => roman(n).to_lowercase(),
+        ListStyle::UpperRoman => roman(n),
     }
 }
 

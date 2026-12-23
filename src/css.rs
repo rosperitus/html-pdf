@@ -54,6 +54,12 @@ pub enum Content {
     Text(String),
     /// `attr(name)`: the element's attribute, in `::before` and `::after`.
     Attr(String),
+    /// `counter(name, style)`, or with `separator`, `counters(name, separator, style)`.
+    Counter {
+        name: String,
+        style: ListStyle,
+        separator: Option<String>,
+    },
     /// `counter(page)`
     Page,
     /// `counter(pages)`
@@ -374,6 +380,9 @@ pub enum Decl {
     GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
+    /// `counter-reset` (0), `counter-set` (1) or `counter-increment` (2):
+    /// counter names and values.
+    Counters(u8, Vec<(String, i64)>),
     /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
     Content(Option<Rc<[Content]>>),
     /// A custom property `--name: value`.
@@ -685,25 +694,65 @@ fn content(value: &str) -> Vec<Content> {
             }
             c if c.is_alphabetic() => {
                 let mut word = c.to_string();
-                while let Some(ch) =
-                    chars.next_if(|ch| !ch.is_whitespace() && *ch != '"' && *ch != '\'')
-                {
+                while let Some(ch) = chars.next_if(|ch| is_ident(*ch)) {
                     word.push(ch);
-                    if ch == ')' {
-                        break;
+                }
+                let mut args = String::new();
+                if chars.next_if_eq(&'(').is_some() {
+                    let mut quote = None;
+                    for ch in chars.by_ref() {
+                        match (quote, ch) {
+                            (None, ')') => break,
+                            (None, '"' | '\'') => quote = Some(ch),
+                            (Some(q), ch) if ch == q => quote = None,
+                            _ => {}
+                        }
+                        args.push(ch);
                     }
                 }
-                let word = word.to_ascii_lowercase().replace(' ', "");
-                match word.as_str() {
-                    "counter(page)" => out.push(Content::Page),
-                    "counter(pages)" => out.push(Content::Pages),
-                    w => {
-                        if let Some(name) =
-                            w.strip_prefix("attr(").and_then(|n| n.strip_suffix(')'))
-                        {
-                            out.push(Content::Attr(name.trim().to_owned()));
+                let args: Vec<&str> = split_top(&args, |c| c == ',')
+                    .into_iter()
+                    .map(str::trim)
+                    .collect();
+                let name = args
+                    .first()
+                    .map(|n| n.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let style = |i: usize| {
+                    args.get(i).map_or(Some(ListStyle::Decimal), |s| {
+                        list_style(&s.to_ascii_lowercase())
+                    })
+                };
+                let unquote = |s: &str| {
+                    let q = s.chars().next()?;
+                    let inner = s.strip_prefix(['"', '\''])?.strip_suffix(q)?;
+                    Some(inner.to_owned())
+                };
+                match (word.to_ascii_lowercase().as_str(), name.as_str()) {
+                    ("counter", "page") => out.push(Content::Page),
+                    ("counter", "pages") => out.push(Content::Pages),
+                    ("counter", _) if !name.is_empty() => {
+                        if let Some(style) = style(1) {
+                            out.push(Content::Counter {
+                                name,
+                                style,
+                                separator: None,
+                            });
                         }
                     }
+                    ("counters", _) if !name.is_empty() => {
+                        if let (Some(sep), Some(style)) =
+                            (args.get(1).and_then(|s| unquote(s)), style(2))
+                        {
+                            out.push(Content::Counter {
+                                name,
+                                style,
+                                separator: Some(sep),
+                            });
+                        }
+                    }
+                    ("attr", _) if !name.is_empty() => out.push(Content::Attr(name)),
+                    _ => {}
                 }
             }
             _ => {}
@@ -1353,6 +1402,27 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "orphans" => one(Decl::Orphans(value.parse().ok().filter(|n| *n > 0)?)),
         "widows" => one(Decl::Widows(value.parse().ok().filter(|n| *n > 0)?)),
         "list-style-type" => one(Decl::ListStyle(list_style(value)?)),
+        "counter-reset" | "counter-set" | "counter-increment" => {
+            let (kind, default) = match name {
+                "counter-reset" => (0, 0),
+                "counter-set" => (1, 0),
+                _ => (2, 1),
+            };
+            let mut list: Vec<(String, i64)> = Vec::new();
+            if value != "none" {
+                for t in split_ws(value) {
+                    match (t.parse::<i32>(), list.last_mut()) {
+                        (Ok(n), Some(last)) => last.1 = i64::from(n),
+                        (Ok(_), None) => return None,
+                        (Err(_), _) if t.chars().all(is_ident) => {
+                            list.push((t.to_owned(), default))
+                        }
+                        (Err(_), _) => return None,
+                    }
+                }
+            }
+            one(Decl::Counters(kind, list))
+        }
         "vertical-align" => one(Decl::VerticalAlign(match value {
             "top" | "text-top" => VerticalAlign::Top,
             "middle" => VerticalAlign::Middle,

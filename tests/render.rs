@@ -101,6 +101,10 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<style>* { counter-reset: a 2147483647 b; counter-increment: a 2147483647 a -2147483648 }
+         *::before { content: counters(a, '.', upper-roman) counter(b, bogus) counter() counters(a) counter(a,; }
+         *::after { counter-reset: a; content: counters(a, \"\\\")\") }</style>
+         <div><div><p>x<p>y</div></div><ol><li><li><ol><li></ol></ol>",
         "<p style='width:1pt'><span style='padding:0 1e30pt;border:9pt solid red;border-radius:50%;margin:-1e9pt'>\
          <b style='padding:inherit;border:inherit'><i style='padding:7%'>x</i></b> y</span></p>",
         "<style>*::before, *::after { content: attr(title) '\\' counter(x) attr(; display: table; float: left }

@@ -77,7 +77,7 @@ fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
             css::Content::Text(t) => t.clone(),
             css::Content::Page => page.to_string(),
             css::Content::Pages => pages.to_string(),
-            css::Content::Attr(_) => String::new(),
+            css::Content::Attr(_) | css::Content::Counter { .. } => String::new(),
         })
         .collect()
 }

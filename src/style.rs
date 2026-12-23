@@ -66,6 +66,8 @@ pub struct Style {
     pub hyphens: Hyphens,
     /// `content` of a `::before`/`::after` box; `None` generates none.
     pub content: Option<Rc<[Content]>>,
+    /// `counter-reset`, `counter-set` and `counter-increment`, in that order.
+    pub counters: Option<Rc<[CounterList; 3]>>,
     /// Custom properties, inherited, with their own `var()`s resolved.
     pub vars: Option<Rc<Vars>>,
     pub break_before: Break,
@@ -159,6 +161,7 @@ impl Style {
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
             content: None,
+            counters: None,
             vars: None,
             break_before: Break::Auto,
             break_after: Break::Auto,
@@ -201,6 +204,7 @@ impl Style {
             vertical_align: VerticalAlign::Baseline,
             flex: FlexStyle::default(),
             content: None,
+            counters: None,
             ..parent.clone()
         }
     }
@@ -218,24 +222,11 @@ pub struct Styled {
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
 pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled) {
-    for (id, which, style) in std::mem::take(&mut styled.pseudos) {
-        let Some(content) = style.content.clone() else {
-            continue;
-        };
-        let attr = |name: &str| {
-            dom.element(id)
-                .and_then(|e| e.attr(name))
-                .unwrap_or_default()
-                .to_owned()
-        };
-        let text: String = content
-            .iter()
-            .map(|c| match c {
-                Content::Text(t) => t.clone(),
-                Content::Attr(name) => attr(name),
-                Content::Page | Content::Pages => String::new(),
-            })
-            .collect();
+    let pseudos = std::mem::take(&mut styled.pseudos);
+    if pseudos.is_empty() {
+        return;
+    }
+    for (id, which, style, text) in pseudo_texts(dom, &styled.styles, pseudos) {
         let tag = match which {
             PseudoElement::Before => "::before",
             PseudoElement::After => "::after",
@@ -269,6 +260,162 @@ pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled) {
             }
         }
     }
+}
+
+/// Counter names with their values.
+pub type CounterList = Vec<(String, i64)>;
+
+/// Counter state while walking the document (CSS Lists 3 §4).
+#[derive(Default)]
+struct Counters {
+    /// Instances of each counter, outermost first.
+    stacks: HashMap<String, Vec<i64>>,
+}
+
+impl Counters {
+    /// Applies the counter properties of `s`; instances it creates go in
+    /// `scope`, the creating element's parent's list, and end with it.
+    fn apply(&mut self, s: &Style, scope: &mut Vec<String>) {
+        let Some(ops) = s.counters.as_deref() else {
+            return;
+        };
+        let [reset, set, increment] = ops;
+        for (kind, list) in [(0, reset), (1, set), (2, increment)] {
+            for (name, v) in list {
+                let stack = self.stacks.entry(name.clone()).or_default();
+                let top = match (kind, stack.last_mut()) {
+                    // A reset replaces a sibling's instance, else nests.
+                    (0, Some(top)) if scope.contains(name) => top,
+                    (1 | 2, Some(top)) => top,
+                    _ => {
+                        stack.push(0);
+                        scope.push(name.clone());
+                        let Some(top) = stack.last_mut() else {
+                            continue;
+                        };
+                        top
+                    }
+                };
+                *top = if kind == 2 {
+                    top.saturating_add(*v)
+                } else {
+                    *v
+                };
+            }
+        }
+    }
+
+    /// Pops the instances listed in `scope`.
+    fn end(&mut self, scope: Vec<String>) {
+        for name in scope {
+            if let Some(stack) = self.stacks.get_mut(&name) {
+                stack.pop();
+            }
+        }
+    }
+
+    fn text(&self, content: &[Content], attr: impl Fn(&str) -> String) -> String {
+        content
+            .iter()
+            .map(|c| match c {
+                Content::Text(t) => t.clone(),
+                Content::Attr(name) => attr(name),
+                Content::Page | Content::Pages => String::new(),
+                Content::Counter {
+                    name,
+                    style,
+                    separator,
+                } => {
+                    let stack = self.stacks.get(name).map_or(&[][..], Vec::as_slice);
+                    let fmt = |n: &i64| crate::layout::counter_text(*n, *style);
+                    match separator {
+                        // ponytail: counters() shows the innermost 32 levels
+                        Some(sep) => {
+                            let from = stack.len().saturating_sub(32);
+                            let parts: Vec<String> = stack
+                                .get(from..)
+                                .unwrap_or_default()
+                                .iter()
+                                .map(fmt)
+                                .collect();
+                            if parts.is_empty() {
+                                fmt(&0)
+                            } else {
+                                parts.join(sep)
+                            }
+                        }
+                        None => fmt(stack.last().unwrap_or(&0)),
+                    }
+                }
+            })
+            .collect()
+    }
+}
+
+/// Texts of the `::before` and `::after` boxes in `pseudos`, with counters
+/// counted through the document in order.
+fn pseudo_texts(
+    dom: &Dom,
+    styles: &[Style],
+    pseudos: Vec<(usize, PseudoElement, Style)>,
+) -> Vec<(usize, PseudoElement, Style, String)> {
+    let mut by_node: HashMap<usize, [Option<Style>; 2]> = HashMap::new();
+    for (id, which, style) in pseudos {
+        let slot = by_node.entry(id).or_default();
+        slot[usize::from(which == PseudoElement::After)] = Some(style);
+    }
+    let mut out = Vec::new();
+    let mut counters = Counters::default();
+    let attr = |id: usize, name: &str| {
+        dom.element(id)
+            .and_then(|e| e.attr(name))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    // Depth-first: node, next child, instances its children created.
+    let mut stack: Vec<(usize, usize, Vec<String>)> = vec![(0, 0, Vec::new())];
+    while let Some((id, next, _)) = stack.last_mut() {
+        let (id, child) = (*id, *next);
+        *next += 1;
+        let Some(node) = dom.nodes.get(id) else {
+            stack.pop();
+            continue;
+        };
+        if let Some(&c) = node.children.get(child) {
+            // Hidden elements count nothing.
+            if dom.element(c).is_none() || styles.get(c).is_none_or(|s| s.display == Display::None)
+            {
+                continue;
+            }
+            let mut scope = stack.pop().map(|f| f.2).unwrap_or_default();
+            if let Some(s) = styles.get(c) {
+                counters.apply(s, &mut scope);
+            }
+            stack.push((id, child + 1, scope));
+            let mut own = Vec::new();
+            if let Some(Some(before)) = by_node.get_mut(&c).map(|p| p[0].take()) {
+                counters.apply(&before, &mut own);
+                if let Some(content) = before.content.clone() {
+                    let text = counters.text(&content, |n| attr(c, n));
+                    out.push((c, PseudoElement::Before, before, text));
+                }
+            }
+            stack.push((c, 0, own));
+            continue;
+        }
+        // Leaving `id`: its ::after comes after all its content.
+        if let Some((_, _, mut own)) = stack.pop() {
+            if let Some(Some(after)) = by_node.get_mut(&id).map(|p| p[1].take()) {
+                counters.apply(&after, &mut own);
+                if let Some(content) = after.content.clone() {
+                    let text = counters.text(&content, |n| attr(id, n));
+                    out.push((id, PseudoElement::After, after, text));
+                }
+            }
+            counters.end(own);
+        }
+    }
+    out
 }
 
 const UA: &str = "
@@ -759,6 +906,13 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         }
         Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
         Decl::Content(c) => s.content = c.clone(),
+        Decl::Counters(kind, list) => {
+            let mut all = s.counters.as_deref().cloned().unwrap_or_default();
+            if let Some(slot) = all.get_mut(usize::from(*kind)) {
+                *slot = list.clone();
+            }
+            s.counters = Some(Rc::new(all));
+        }
         Decl::BorderColor(side, c) => {
             if let Some(slot) = s.border_color.get_mut(*side) {
                 *slot = *c;
@@ -1310,6 +1464,47 @@ mod tests {
         for id in ["no1", "no2", "no3"] {
             assert!(!red(id), "{id}");
         }
+    }
+
+    #[test]
+    fn counters() {
+        let src = r#"<style>
+          body { counter-reset: h2 }
+          h2 { counter-increment: h2; counter-reset: h3 }
+          h2::before { content: counter(h2, upper-roman) ". " }
+          h3::before { counter-increment: h3; content: counter(h2) "." counter(h3) " " }
+          ol { counter-reset: item } li { counter-increment: item }
+          li::after { content: " [" counters(item, ".") "]" }
+          .skip { display: none }
+          p::after { content: counter(nothing, lower-alpha) }
+        </style>
+        <h2>A</h2><h3>a</h3><h3 class=skip>x</h3><h3>b</h3>
+        <h2>B</h2><h3>c</h3>
+        <ol><li>1<ol><li>1.1</li><li>1.2</li></ol></li><li>2</li></ol><p></p>"#;
+        let mut dom = html::parse(src);
+        let mut styled = cascade(&dom, &|_| None);
+        insert_pseudos(&mut dom, &mut styled);
+        let texts: Vec<&str> = dom
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.parent
+                    .and_then(|p| dom.element(p))
+                    .is_some_and(|e| e.tag.starts_with("::"))
+            })
+            .filter_map(|n| match &n.data {
+                NodeData::Text(t) => Some(t.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            // The outer item's ::after follows the inner list, still in its
+            // scope; alphabetic 0 falls back to decimal.
+            [
+                "I. ", "1.1 ", "1.2 ", "II. ", "2.1 ", " [1.1]", " [1.2]", " [1.2]", " [2]", "0"
+            ]
+        );
     }
 
     #[test]

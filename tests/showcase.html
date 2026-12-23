@@ -111,6 +111,10 @@ p:empty { display: none }
 .tag { background: #0a7d32; color: white; border-radius: 6pt; padding: 1pt 6pt; font-size: 8pt }
 kbd { border: 1pt solid #888; border-bottom-width: 2pt; border-radius: 3pt; padding: 0 3pt;
       background: #f6f6f6; font-family: monospace; font-size: 8.5pt }
+.steps { counter-reset: step } .steps p { counter-increment: step; margin: 2pt 0 }
+.steps p::before { content: "Шаг " counter(step, upper-roman) ". "; font-weight: bold; color: #1a4d8f }
+.outline, .outline ol { counter-reset: n; list-style: none; padding-left: 14pt; margin: 0 }
+.outline li { counter-increment: n } .outline li::before { content: counters(n, ".") " "; color: #b8006b }
 .price::after { content: "\00a0₽"; color: #555 }
 .quote::before { content: "« " } .quote::after { content: " »" }
 .ext a[href^="http"]::after { content: " ↗"; font-size: 8pt }
@@ -439,6 +443,12 @@ fn main() {
 <h3>::before и ::after</h3>
 <p class="ext">Цена: <b class="price">1 250</b>. <span class="quote">Цитата в кавычках из content</span>.
 Внешняя <a href="https://example.com">ссылка</a> получила стрелку через <code>a[href^="http"]::after</code>.</p>
+
+<h3>Счётчики</h3>
+<div style="display: flex; gap: 24pt">
+<div class="steps"><p>Подготовить шаблон.</p><p>Вызвать <code>render()</code>.</p><p>Отправить PDF.</p></div>
+<ol class="outline"><li>Введение<ol><li>Цели</li><li>Ограничения<ol><li>Шрифты</li></ol></li></ol></li><li>Итоги</li></ol>
+</div>
 
 <h2>14. Обтекание и позиционирование</h2>
 <div class="float-pic"></div>

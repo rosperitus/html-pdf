@@ -179,9 +179,15 @@ across lines loses its border and corners where it breaks. Vertical margins of i
 elements are ignored.
 
 **Generated content.** `::before` and `::after` (also with one colon) with `content` made of
-strings and `attr(name)`; they take any other property, so `content: ""; display: block;
-clear: both` clears floats. Counters other than the page ones in margin boxes are not
-supported. Other pseudo-elements (`::first-line`, `::marker`) drop their rules.
+strings, `attr(name)` and counters; they take any other property, so `content: ""; display:
+block; clear: both` clears floats. Other pseudo-elements (`::first-line`, `::marker`) drop
+their rules.
+
+**Counters.** `counter-reset`, `counter-set` and `counter-increment` with `counter(name, style)`
+and `counters(name, ".", style)` in `content`, scoped as in CSS Lists 3: numbered headings
+(`h2::before { counter-increment: h2; content: counter(h2) ". " }`) and outline lists 1.2.3.
+Styles are those of `list-style-type`. Lists still number their markers on their own: the
+`list-item` counter is not exposed.
 
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable
