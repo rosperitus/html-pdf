@@ -101,6 +101,7 @@ fn survives_hostile_input() {
         many_items.as_str(),
         deep_absolute.as_str(),
         laughs.as_str(),
+        "<p style='outline: 1e38pt solid; outline-offset: -1e38pt; border-radius: 9pt'>a <span style='outline: thick dotted red; outline-offset: -3em'>b</span></p>",
         "<style>@page { size: 100pt 100pt; margin: 0 } @page :first { margin: 1e30pt 0 -1e30pt }</style>\
          <p style='break-before: page'>a</p><div style='position: absolute; bottom: 0'>b</div><div style='position: fixed'>c</div>",
         "<div style='overflow:hidden;text-overflow:ellipsis;text-overflow:\"x\";white-space:nowrap;width:0'>a<img src=x>b c</div>\

@@ -344,6 +344,16 @@ pub struct Decoration {
 }
 
 /// A longhand declaration. Sides are indexed top, right, bottom, left.
+/// One `outline` longhand.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OutlinePart {
+    Width(Length),
+    Style(BorderStyle),
+    /// `None` is currentcolor.
+    Color(Option<Color>),
+    Offset(Length),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Decl {
     Display(Display),
@@ -426,6 +436,8 @@ pub enum Decl {
     TextOverflow(bool),
     /// `opacity`, from 0 to 1.
     Opacity(f32),
+    /// `outline` longhands.
+    Outline(OutlinePart),
     /// `box-shadow`: offsets, blur, spread and color (`None` is currentcolor).
     BoxShadow(Option<([Length; 4], Option<Color>)>),
     /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
@@ -1402,6 +1414,23 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 .then(|| Decl::Opacity(v.clamp(0.0, 1.0)))
                 .map(|d| vec![d])
         }
+        "outline" => {
+            let (w, s, c) = border(&tokens)?;
+            Some(vec![
+                Decl::Outline(OutlinePart::Width(w)),
+                Decl::Outline(OutlinePart::Style(s)),
+                Decl::Outline(OutlinePart::Color(c)),
+            ])
+        }
+        "outline-width" => one(Decl::Outline(OutlinePart::Width(border_width(value)?))),
+        "outline-style" => one(Decl::Outline(OutlinePart::Style(border_style(value)?))),
+        "outline-color" => one(Decl::Outline(OutlinePart::Color(border_color(value)?))),
+        "outline-offset" => match length(value)? {
+            l @ (Length::Pt(_) | Length::Em(_) | Length::Rem(_)) => {
+                one(Decl::Outline(OutlinePart::Offset(l)))
+            }
+            _ => None,
+        },
         "box-shadow" if value == "none" => one(Decl::BoxShadow(None)),
         "box-shadow" => {
             // ponytail: only the first outer shadow is drawn; inset shadows are skipped

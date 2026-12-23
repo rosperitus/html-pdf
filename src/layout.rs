@@ -1476,6 +1476,8 @@ impl<'a> Ctx<'a> {
                     || s.border_width.iter().any(|w| *w > 0.0)
                     || ml != 0.0
                     || mr != 0.0
+                    || s.box_shadow.is_some()
+                    || s.outline.1 != BorderStyle::None
                     || (s.background.is_some()
                         && s.border_radius.iter().any(|r| *r != Size::Pt(0.0)));
                 // A boxed element draws its own background, under its text.
@@ -2447,9 +2449,8 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             ring: Some(widths),
             shadow: false,
         });
-        return out;
     }
-    for side in borders {
+    for side in borders.into_iter().filter(|_| !ring) {
         let (bx, by, bw, bh) = match side {
             0 => (x, y, w, bt),
             1 => (x + w - br, y, br, h),
@@ -2463,7 +2464,62 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             .unwrap_or(BorderStyle::Solid);
         out.push(border(style, bx, by, bw, bh, color(side)));
     }
+    outline(&mut out, s, (x, y, w, h), radii, cut);
     out
+}
+
+/// The `outline` of the border box `(x, y, w, h)`: outside it by the
+/// offset, on no cut side.
+/// ponytail: painted with the box's background, under the content, not over it
+fn outline(
+    out: &mut Vec<Item>,
+    s: &Style,
+    (x, y, w, h): (f32, f32, f32, f32),
+    radii: [f32; 4],
+    cut: [bool; 2],
+) {
+    let (ow, style, color, offset) = s.outline;
+    if style == BorderStyle::None || ow <= 0.0 || !ow.is_finite() || !offset.is_finite() {
+        return;
+    }
+    let color = color.unwrap_or(s.color);
+    let d = offset + ow;
+    let left = if cut[0] { x } else { x - d };
+    let right = if cut[1] { x + w } else { x + w + d };
+    let (oy, ow_, oh) = (y - d, (right - left).max(0.0), (h + 2.0 * d).max(0.0));
+    if style == BorderStyle::Solid && radii.iter().any(|r| *r > 0.0) {
+        let widths = [
+            ow,
+            if cut[1] { 0.0 } else { ow },
+            ow,
+            if cut[0] { 0.0 } else { ow },
+        ];
+        out.push(Item::Round {
+            x: left,
+            y: oy,
+            w: ow_,
+            h: oh,
+            radii: radii.map(|r| {
+                if r > 0.0 {
+                    (r + d).max(0.0).min(ow_.min(oh) / 2.0)
+                } else {
+                    0.0
+                }
+            }),
+            color,
+            ring: Some(widths),
+            shadow: false,
+        });
+        return;
+    }
+    out.push(border(style, left, oy, ow_, ow, color));
+    out.push(border(style, left, oy + oh - ow, ow_, ow, color));
+    if !cut[0] {
+        out.push(border(style, left, oy, ow, oh, color));
+    }
+    if !cut[1] {
+        out.push(border(style, right - ow, oy, ow, oh, color));
+    }
 }
 
 /// Layers of a box shadow for the box `(x, y, w, h)` with corner `radii`.
@@ -3252,6 +3308,39 @@ mod tests {
         let second = r.iter().rev().find(|r| r.2 == 50.0).unwrap();
         assert_eq!(second.0, 0.0);
         assert_eq!(texts(&l)[1].0, 5.0);
+    }
+
+    #[test]
+    fn outlines() {
+        let l = lay(
+            &format!(
+                "{BODY}<div style='margin: 10pt; width: 50pt; height: 20pt; outline: 2pt solid red; outline-offset: 1pt'></div>\
+                 <div style='outline: 2pt dashed red'></div><p><span style='outline: 1pt solid red'>a</span></p>"
+            ),
+            100.0,
+        );
+        let red: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { x, y, w, h, color } if color.r == 255 && color.a == 255 => {
+                    Some((*x, *y, *w, *h))
+                }
+                _ => None,
+            })
+            .collect();
+        // Outside the box by offset + width, without moving it.
+        assert!(red.contains(&(7.0, 7.0, 56.0, 2.0)), "{red:?}");
+        assert!(red.contains(&(7.0, 7.0, 2.0, 26.0)), "{red:?}");
+        assert!(red.contains(&(61.0, 7.0, 2.0, 26.0)), "{red:?}");
+        assert_eq!(red.len(), 8, "the dashed outline is Dashed items");
+        assert_eq!(
+            l.items
+                .iter()
+                .filter(|i| matches!(i, Item::Dashed { .. }))
+                .count(),
+            4
+        );
     }
 
     #[test]

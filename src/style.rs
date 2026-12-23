@@ -6,8 +6,8 @@ use std::rc::Rc;
 use crate::css::{
     self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Content, Decl,
     Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Hyphens, Justify,
-    Length, LineHeight, ListStyle, PageRule, Position, Pseudo, PseudoElement, Selector, Sheet,
-    Side, TextAlign, TextTransform, Track, TrackSize, VerticalAlign, WhiteSpace,
+    Length, LineHeight, ListStyle, OutlinePart, PageRule, Position, Pseudo, PseudoElement,
+    Selector, Sheet, Side, TextAlign, TextTransform, Track, TrackSize, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, Node, NodeData};
 use crate::layout::Resolve;
@@ -34,6 +34,8 @@ pub struct Style {
     pub border_radius: [Size; 4],
     /// Offset x and y, blur and spread in points, and color.
     pub box_shadow: Option<([f32; 4], Color)>,
+    /// Outline width, style, color (`None` is currentcolor) and offset.
+    pub outline: (f32, BorderStyle, Option<Color>, f32),
     /// `opacity` of the element itself; descendants multiply it in.
     pub opacity: f32,
     /// `text-overflow: ellipsis`: overflowing lines of a clipping block end in "…".
@@ -145,6 +147,7 @@ impl Style {
             border_style: [BorderStyle::None; 4],
             border_radius: [Size::Pt(0.0); 4],
             box_shadow: None,
+            outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
             text_overflow_ellipsis: false,
             width: Size::Auto,
@@ -200,6 +203,7 @@ impl Style {
             border_style: [BorderStyle::None; 4],
             border_radius: [Size::Pt(0.0); 4],
             box_shadow: None,
+            outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
             text_overflow_ellipsis: false,
             width: Size::Auto,
@@ -927,6 +931,12 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Content(c) => s.content = c.clone(),
         Decl::Opacity(v) => s.opacity = *v,
         Decl::TextOverflow(e) => s.text_overflow_ellipsis = *e,
+        Decl::Outline(part) => match *part {
+            OutlinePart::Width(l) => s.outline.0 = abs(l, em, rem),
+            OutlinePart::Style(st) => s.outline.1 = st,
+            OutlinePart::Color(c) => s.outline.2 = c,
+            OutlinePart::Offset(l) => s.outline.3 = abs(l, em, rem),
+        },
         Decl::BoxShadow(shadow) => {
             s.box_shadow = shadow.map(|(lengths, c)| {
                 let pt = lengths.map(|l| match size(l) {
