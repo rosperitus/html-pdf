@@ -8,8 +8,7 @@ mod table;
 use std::collections::HashMap;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, FlexDirection, Length, LineHeight, ListStyle, TextAlign,
-    WhiteSpace,
+    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, TextAlign, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -629,7 +628,9 @@ impl<'a> Ctx<'a> {
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
             self.table(id, content_x, width, flow);
-        } else if s.display == Display::Flex && s.flex.direction != FlexDirection::Column {
+        } else if s.display == Display::Flex && s.flex.direction.is_column() {
+            self.flex_column(id, content_x, width, flow);
+        } else if s.display == Display::Flex {
             self.flex(id, content_x, width, height, flow);
         } else if s.display == Display::Grid {
             self.css_grid(id, content_x, width, flow);

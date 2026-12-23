@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<meta name="description" content="column flex: align-items/align-self place items across, gap and uncollapsed margins space them, column-reverse flips the order">
+<meta name="pages" content="2">
+<meta name="page-1" content="Start">
+<meta name="page-2" content="Second">
+<meta name="x" content="Start 0">
+<meta name="x" content="Mid 110">
+<meta name="x" content="Late 220">
+<meta name="x" content="Full 0">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+.col { display: flex; flex-direction: column; align-items: center; gap: 10pt }
+.col div { width: 40pt; margin: 5pt 0 }
+.col .s { align-self: flex-start }
+.col .e { align-self: flex-end }
+.col .f { align-self: stretch; width: auto; margin: 0 }
+.rev { display: flex; flex-direction: column-reverse; break-before: page }
+</style>
+<div class="col">
+  <div class="s">Start</div>
+  <div>Mid</div>
+  <div class="e">Late</div>
+  <div class="f">Full</div>
+</div>
+<div class="rev"><div>First</div><div>Second</div></div>

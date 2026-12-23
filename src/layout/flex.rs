@@ -243,6 +243,10 @@ impl Ctx<'_> {
             let (a, b): (f32, f32) = cols.iter().fold((0.0, 0.0), |(a, b), c| (a + c.0, b + c.1));
             return (a + gaps(n), b + gaps(n));
         }
+        if s.flex.direction.is_column() {
+            let col = |f: fn(&(f32, f32)) -> f32| widths.iter().map(f).fold(0.0, f32::max);
+            return (col(|w| w.0), col(|w| w.1));
+        }
         let n = widths.len();
         let max = widths.iter().map(|w| w.1).sum::<f32>() + gaps(n);
         let min = if s.flex.wrap {
@@ -366,6 +370,54 @@ impl Ctx<'_> {
             };
         }
         flow.y = top;
+    }
+
+    /// Lays out a column flex container's items in a content box at `x`,
+    /// `w` wide. Items stack in the page flow, so they break across pages
+    /// like blocks, but their margins do not collapse; `align-items` places
+    /// them across.
+    // ponytail: no flex-grow/shrink or justify-content along the column; add when a definite height needs filling
+    pub(super) fn flex_column(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+        let s = self.style(id);
+        let mut children = self.flex_children(id);
+        if s.flex.direction == FlexDirection::ColumnReverse {
+            children.reverse();
+        }
+        let gap = size(s.flex.row_gap, w);
+        flow.resolve();
+        for (n, child) in children.iter().enumerate() {
+            if n > 0 {
+                flow.y += gap;
+            }
+            let align = match child {
+                Child::Node(c) => self.style(*c).flex.align_self,
+                Child::Text(_) => None,
+            }
+            .unwrap_or(s.flex.align_items);
+            let percent =
+                matches!(child, Child::Node(c) if matches!(self.style(*c).width, Size::Percent(_)));
+            // Anything but stretch shrinks the item to fit its content.
+            let (left, cw) = if align == Align::Stretch || percent {
+                (0.0, w)
+            } else {
+                let cw = self.child_widths(child).1.min(w);
+                let free = w - cw;
+                match align {
+                    Align::Center => (free / 2.0, cw),
+                    Align::End => (free, cw),
+                    _ => (0.0, cw),
+                }
+            };
+            match child {
+                Child::Node(c) => {
+                    self.block(*c, x + left, cw, flow);
+                }
+                Child::Text(run) => {
+                    self.inline(id, run, x + left, cw, flow);
+                }
+            }
+            flow.resolve();
+        }
     }
 
     /// Lays out the cells of one flex line or grid row from `top`, aligns

@@ -192,7 +192,9 @@ line-through), `white-space`, `vertical-align` in table cells, `list-style-type`
 `%`, `fr`, `auto`, `minmax()` and `repeat()` including `auto-fill`/`auto-fit`, `gap`, and
 `grid-column` with line numbers or `span`; rows are placed automatically. Each item lays out
 in its own column, so a tall item breaks across pages line by line and a short one is stretched
-to the height of its line.
+to the height of its line. Flex columns (`column`, `column-reverse`) stack items in the page
+flow with `gap`, uncollapsed margins and `align-items`/`align-self` across; items do not grow
+or shrink along the column and `justify-content` has no effect there.
 
 **Pages.** `@page { size; margin }` with named sizes (A3, A4, A5, B4, B5, letter, legal,
 ledger) and `landscape`. Headers and footers go in margin boxes:
@@ -225,8 +227,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
 
 ## Limitations
 
-- No floats, `position`, transforms or JavaScript. `flex-direction: column` lays out as
-  normal block flow; `grid-row`, `grid-template-rows`, named areas
+- No floats, `position`, transforms or JavaScript. `grid-row`, `grid-template-rows`, named areas
   and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).

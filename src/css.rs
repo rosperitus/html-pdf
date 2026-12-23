@@ -316,8 +316,14 @@ pub enum Decl {
 pub enum FlexDirection {
     Row,
     RowReverse,
-    /// Also `column-reverse`; both lay out as normal block flow.
     Column,
+    ColumnReverse,
+}
+
+impl FlexDirection {
+    pub fn is_column(self) -> bool {
+        matches!(self, FlexDirection::Column | FlexDirection::ColumnReverse)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1170,7 +1176,8 @@ fn flex_direction(v: &str) -> Option<FlexDirection> {
     Some(match v {
         "row" => FlexDirection::Row,
         "row-reverse" => FlexDirection::RowReverse,
-        "column" | "column-reverse" => FlexDirection::Column,
+        "column" => FlexDirection::Column,
+        "column-reverse" => FlexDirection::ColumnReverse,
         _ => return None,
     })
 }
