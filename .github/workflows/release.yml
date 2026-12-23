@@ -115,7 +115,9 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
       - name: Update npm # trusted publishing needs npm 11.5.1 or later
-        run: npm install -g npm@^11.5.1
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
       - name: Build the Node.js and web packages
         working-directory: npm
         run: npm run build
@@ -131,7 +133,8 @@ jobs:
           if npm view "@rosperitus/html-pdf@$version" version >/dev/null 2>&1; then
             echo "@rosperitus/html-pdf $version is already on npm, nothing to do"
           elif [ "$PUBLISH" = "true" ]; then
-            npm publish --provenance --access public
+            # Verbose logs show why an OIDC token exchange is refused.
+            npm publish --provenance --access public --loglevel verbose
           else
             npm publish --dry-run --access public
           fi
