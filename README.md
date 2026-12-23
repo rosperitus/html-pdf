@@ -202,6 +202,16 @@ following paragraphs wrap around it; it paints over the backgrounds of the block
 as in browsers. A float inside a paragraph starts a new line. Line widths beside a float are
 planned with the paragraph's line height, so lines much taller than that wrap a little off.
 
+**Positioning.** `position: relative` shifts a block by `top`/`left` (or `bottom`/`right`)
+without moving anything else. `position: absolute` takes a box out of the flow and places it
+with `top`, `right`, `bottom`, `left` (and `inset`) in the padding box of the nearest positioned
+block, or on the first page; without offsets it stays where it would have been. `position:
+fixed` repeats the box on every page, placed in the page area: watermarks, stamps, running
+footers made of HTML. Positioned boxes paint over everything else, in document order;
+`z-index` is ignored, and `top` with `bottom` does not stretch an auto height. An inline
+element with `position: relative` is not a containing block: offsets inside it count from the
+nearest positioned block.
+
 **Pages.** `@page { size; margin }` with named sizes (A3, A4, A5, B4, B5, letter, legal,
 ledger) and `landscape`. Headers and footers go in margin boxes:
 
@@ -233,7 +243,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
 
 ## Limitations
 
-- No `position`, transforms or JavaScript. `grid-row`, `grid-template-rows`, named areas
+- No transforms or JavaScript. `grid-row`, `grid-template-rows`, named areas
   and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).

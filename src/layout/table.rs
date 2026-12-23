@@ -184,9 +184,11 @@ impl Ctx<'_> {
     pub(super) fn inline_widths(&mut self, run: &[usize]) -> (f32, f32) {
         let mut pieces = Vec::new();
         let mut prev_space = true;
+        let outer = std::mem::replace(&mut self.measuring, true);
         for &id in run {
             self.collect(id, None, None, f32::INFINITY, &mut prev_space, &mut pieces);
         }
+        self.measuring = outer;
         let (mut min, mut max, mut line) = (0.0f32, 0.0f32, 0.0f32);
         for a in self.atoms(&pieces) {
             match a.kind {

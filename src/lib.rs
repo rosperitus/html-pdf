@@ -31,6 +31,8 @@ use layout::Item;
 
 /// Guards against runaway output from absurd lengths in the input.
 const MAX_PAGES: usize = 100_000;
+/// Items of `position: fixed` content copied onto pages, over all pages.
+const MAX_FIXED_COPIES: usize = 200_000;
 
 /// Returns the bytes behind a resource URL, or `None` if it is unavailable.
 pub type Loader<'a> = Box<dyn Fn(&str) -> Option<Vec<u8>> + 'a>;
@@ -174,6 +176,21 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     }
     if pages.is_empty() {
         pages.push(Vec::new());
+    }
+    // `position: fixed` repeats on every page, over the content; a cap on
+    // the copies keeps thousands of fixed boxes on thousands of pages small.
+    let per_page = MAX_FIXED_COPIES / pages.len().max(1);
+    let fixed: Vec<Item> = lay
+        .fixed
+        .iter()
+        .filter(|i| !matches!(i, Item::Anchor { .. } | Item::Heading { .. }))
+        .take(per_page)
+        .map(|i| i.shifted(ml, mt))
+        .collect();
+    if !fixed.is_empty() {
+        for page in &mut pages {
+            page.extend(fixed.iter().cloned());
+        }
     }
     Ok(Paged {
         pages,

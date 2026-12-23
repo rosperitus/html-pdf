@@ -165,6 +165,16 @@ pub enum BorderStyle {
     Dotted,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    /// Repeated on every page, placed in the page area.
+    Fixed,
+}
+
 /// `float`, and the sides `clear` clears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Side {
@@ -275,6 +285,9 @@ pub enum Decl {
     /// `Both` never appears for `float`.
     Float(Side),
     Clear(Side),
+    Position(Position),
+    /// `top`, `right`, `bottom` or `left`, by side index.
+    Inset(usize, Length),
     /// Min and max width and height; `Auto` is `auto` or `none`.
     MinWidth(Length),
     MaxWidth(Length),
@@ -999,6 +1012,39 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             Some((0..4).flat_map(|i| border_decls(i, w, s, c)).collect())
         }
         "display" => one(Decl::Display(display(value)?)),
+        "position" => one(Decl::Position(match value {
+            "static" | "sticky" => Position::Static,
+            "relative" => Position::Relative,
+            "absolute" => Position::Absolute,
+            "fixed" => Position::Fixed,
+            _ => return None,
+        })),
+        "top" | "right" | "bottom" | "left" => {
+            let side = ["top", "right", "bottom", "left"]
+                .iter()
+                .position(|s| *s == name)?;
+            one(Decl::Inset(side, length(value)?))
+        }
+        "inset" => {
+            let parts: Vec<Length> = value
+                .split_whitespace()
+                .map(length)
+                .collect::<Option<_>>()?;
+            let get = |i: usize| parts.get(i).copied();
+            let (t, r, b, l) = match parts.len() {
+                1 => (get(0)?, get(0)?, get(0)?, get(0)?),
+                2 => (get(0)?, get(1)?, get(0)?, get(1)?),
+                3 => (get(0)?, get(1)?, get(2)?, get(1)?),
+                4 => (get(0)?, get(1)?, get(2)?, get(3)?),
+                _ => return None,
+            };
+            Some(vec![
+                Decl::Inset(0, t),
+                Decl::Inset(1, r),
+                Decl::Inset(2, b),
+                Decl::Inset(3, l),
+            ])
+        }
         "float" | "clear" => {
             let side = match value {
                 "none" => Side::None,

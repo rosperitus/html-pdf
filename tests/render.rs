@@ -52,6 +52,20 @@ fn survives_hostile_input() {
         "<div style='display: flex; flex-wrap: wrap'>{}</div>",
         "<span style='width: 1pt'>a</span>".repeat(3000)
     );
+    let deep_absolute = format!(
+        "{}x",
+        "<div style='position: absolute; left: 1pt; top: 1pt'>".repeat(500)
+    );
+    let fixed_everywhere = format!(
+        "{}{}",
+        "<div style='position: fixed; top: 0'>w</div>".repeat(2000),
+        "<p style='break-after: page'>p</p>".repeat(300)
+    );
+    let floats = format!(
+        "{}<p>{}</p>",
+        "<div style='float: left; width: 1pt; height: 500pt'>f</div>".repeat(3000),
+        "word ".repeat(500)
+    );
     let grid = "<div style='display: grid; grid-template-columns: repeat(100000, 1fr) \
                 repeat(auto-fill, minmax(0, 1fr)); gap: -5pt'>\
                 <i style='grid-column: 99999 / -99999'>a</i><i style='grid-column: span 4000000000'>b</i>\
@@ -72,6 +86,10 @@ fn survives_hostile_input() {
         siblings.as_str(),
         deep_flex.as_str(),
         many_items.as_str(),
+        deep_absolute.as_str(),
+        fixed_everywhere.as_str(),
+        floats.as_str(),
+        "<div style='position: absolute; inset: -1e9pt 50% nan auto; width: -5%'>a</div>",
         grid,
         ancestors.as_str(),
         "<p style='font-size: 0'>x y z</p>",

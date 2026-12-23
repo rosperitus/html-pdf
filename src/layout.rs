@@ -8,7 +8,8 @@ mod table;
 use std::collections::HashMap;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, Side, TextAlign, WhiteSpace,
+    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, Position, Side, TextAlign,
+    WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -89,6 +90,8 @@ impl Item {
 pub struct Layout {
     pub items: Vec<Item>,
     pub images: Vec<Image>,
+    /// `position: fixed` content, in page-area coordinates, for every page.
+    pub fixed: Vec<Item>,
 }
 
 /// Lays out the document `width` wide on pages `page_height` tall; pages
@@ -118,30 +121,58 @@ pub fn layout(
         image_ids: HashMap::new(),
         ordinal: 0,
         page_h: page_height,
+        width,
         link: None,
         flex_item: None,
         last_box: BoxSlots::default(),
         kerns: KernCache::new(),
         floats: Vec::new(),
+        pending: Vec::new(),
+        positioned: Vec::new(),
+        static_pos: (0.0, 0.0),
+        fixed: Vec::new(),
+        measuring: false,
     };
     let mut flow = Flow {
         page_h: page_height,
         ..Flow::default()
     };
     cx.children(0, 0.0, width, &mut flow);
-    // Floats paint over the backgrounds of the blocks they overlap.
-    let mut floating = vec![false; cx.items.len()];
-    for f in &cx.floats {
-        if let Some(slice) = floating.get_mut(f.items.0..f.items.1) {
-            slice.fill(true);
+    // Boxes without a positioned ancestor, and those inside them.
+    let page = (0.0, 0.0, width, page_height);
+    let mut guard = 0;
+    while let Some(p) = cx.pending.pop() {
+        guard += 1;
+        if guard > 100_000 {
+            break;
+        }
+        cx.absolute(p, page);
+    }
+    if cx.floats.is_empty() && cx.positioned.is_empty() {
+        return Layout {
+            items: cx.items,
+            images: cx.images,
+            fixed: cx.fixed,
+        };
+    }
+    // Floats paint over the backgrounds of the blocks they overlap, and
+    // positioned boxes over everything.
+    let mut layer = vec![0u8; cx.items.len()];
+    let floats = cx.floats.iter().map(|f| (f.items, 1));
+    let positioned = cx.positioned.iter().map(|&r| (r, 2));
+    for ((a, b), l) in floats.chain(positioned) {
+        if let Some(slice) = layer.get_mut(a..b) {
+            for v in slice {
+                *v = (*v).max(l);
+            }
         }
     }
-    let (mut items, floated): (Vec<_>, Vec<_>) =
-        cx.items.into_iter().zip(floating).partition(|(_, f)| !*f);
-    items.extend(floated);
+    let mut items: Vec<(u8, Item)> = layer.into_iter().zip(cx.items).collect();
+    items.sort_by_key(|(l, _)| *l);
     Layout {
-        items: items.into_iter().map(|(item, _)| item).collect(),
+        items: items.into_iter().map(|(_, item)| item).collect(),
         images: cx.images,
+        fixed: cx.fixed,
     }
 }
 
@@ -173,6 +204,8 @@ struct Mark {
     lines: usize,
     items: usize,
     floats: usize,
+    pending: usize,
+    positioned: usize,
 }
 
 impl Flow {
@@ -283,6 +316,8 @@ struct Ctx<'a> {
     /// Number of the list item being laid out.
     ordinal: i64,
     page_h: f32,
+    /// Width of the page area.
+    width: f32,
     /// The `<a href>` laid out as a block that encloses the current content.
     link: Option<usize>,
     /// The flex or grid item being laid out: it fills the width it is given.
@@ -292,6 +327,29 @@ struct Ctx<'a> {
     kerns: KernCache,
     /// Floats placed so far, in document order.
     floats: Vec<FloatBox>,
+    /// Absolutely positioned boxes waiting for their containing block.
+    pending: Vec<Pending>,
+    /// Item ranges of positioned boxes, painted last.
+    positioned: Vec<(usize, usize)>,
+    /// Where the inline content being collected starts: the static
+    /// position of absolute boxes inside it.
+    static_pos: (f32, f32),
+    fixed: Vec<Item>,
+    /// Collecting inline content only to measure it: positioned boxes are
+    /// skipped, not queued.
+    measuring: bool,
+}
+
+/// An absolutely positioned box, laid out when its containing block is done.
+#[derive(Clone, Copy)]
+struct Pending {
+    id: usize,
+    /// The nearest positioned ancestor; `None` is the first page.
+    cb: Option<usize>,
+    static_pos: (f32, f32),
+    /// The inline piece it came before, to refine `static_pos` once the
+    /// lines are placed.
+    piece: Option<usize>,
 }
 
 /// A placed float: lines beside it are shortened until its bottom.
@@ -371,6 +429,8 @@ impl<'a> Ctx<'a> {
             lines: flow.line_tops.len(),
             items: self.items.len(),
             floats: self.floats.len(),
+            pending: self.pending.len(),
+            positioned: self.positioned.len(),
         }
     }
 
@@ -383,6 +443,95 @@ impl<'a> Ctx<'a> {
         flow.line_tops.truncate(m.lines);
         self.items.truncate(m.items);
         self.floats.truncate(m.floats);
+        self.pending.truncate(m.pending);
+        self.positioned.truncate(m.positioned);
+    }
+
+    /// The nearest positioned ancestor of `id`.
+    fn containing_block(&self, id: usize) -> Option<usize> {
+        let dom = self.dom;
+        std::iter::successors(dom.nodes.get(id).and_then(|n| n.parent), |&n| {
+            dom.nodes.get(n)?.parent
+        })
+        .take(10_000)
+        .find(|&n| dom.element(n).is_some() && self.style(n).position != Position::Static)
+    }
+
+    /// Lays out the absolutely positioned box `p` in the padding box
+    /// `(x, y, w, h)` of its containing block; fixed boxes go to `fixed`.
+    // ponytail: top and bottom together do not stretch an auto height; z-index is ignored
+    fn absolute(&mut self, p: Pending, cb: (f32, f32, f32, f32)) {
+        let s = self.style(p.id);
+        let fixed = s.position == Position::Fixed;
+        let (cx, cy, cw, ch) = if fixed {
+            (0.0, 0.0, self.width, self.page_h)
+        } else {
+            cb
+        };
+        let inset = |i: usize, base: f32| match s.inset.get(i) {
+            Some(Size::Pt(v)) => Some(*v),
+            Some(Size::Percent(v)) if base.is_finite() => Some(v * base / 100.0),
+            _ => None,
+        };
+        let (t, r, b, l) = (inset(0, ch), inset(1, cw), inset(2, ch), inset(3, cw));
+        let room = (cw - l.unwrap_or(0.0) - r.unwrap_or(0.0)).max(0.0);
+        let fixed_len = |v: Size| match v {
+            Size::Pt(p) => p,
+            Size::Percent(p) => p * cw / 100.0,
+            Size::Auto => 0.0,
+        };
+        // Margin-box width: shrink to fit, or stretched between left and right.
+        let mw = match s.width {
+            Size::Auto if l.is_some() && r.is_some() => room,
+            Size::Percent(pc) => {
+                let [_, br, _, bl] = s.border_width;
+                let edges = if s.border_box {
+                    0.0
+                } else {
+                    br + bl + fixed_len(s.padding[1]) + fixed_len(s.padding[3])
+                };
+                pc * cw / 100.0 + edges + fixed_len(s.margin[1]) + fixed_len(s.margin[3])
+            }
+            _ => self.block_widths(p.id).1.min(room),
+        }
+        .max(0.0);
+        let x = match (l, r) {
+            (Some(l), _) => cx + l,
+            (None, Some(r)) => cx + cw - r - mw,
+            (None, None) => p.static_pos.0,
+        };
+        let y = match (t, b) {
+            (Some(t), _) => cy + t,
+            (None, Some(_)) => cy,
+            (None, None) => p.static_pos.1,
+        };
+        let mut sub = Flow {
+            y,
+            page_h: if fixed { f32::INFINITY } else { self.page_h },
+            ..Flow::default()
+        };
+        let start = self.items.len();
+        let outer = self.flex_item.take();
+        self.block(p.id, x, mw, &mut sub);
+        self.flex_item = outer;
+        if let (None, Some(b)) = (t, b) {
+            let bottom = sub.y + sub.collapsed().max(0.0);
+            let dy = cy + ch - b - bottom;
+            if dy.is_finite() {
+                for item in self.items.get_mut(start..).into_iter().flatten() {
+                    *item = item.shifted(0.0, dy);
+                }
+            }
+        }
+        if fixed {
+            let drained: Vec<Item> = self.items.drain(start..).collect();
+            self.fixed.extend(drained);
+            // Ranges inside it now point past the end or at other items.
+            self.positioned.retain(|r| r.0 < start);
+            self.floats.retain(|f| f.items.0 < start);
+        } else {
+            self.positioned.push((start, self.items.len()));
+        }
     }
 
     /// Left and right edges of the space beside the floats in the content
@@ -546,6 +695,13 @@ impl<'a> Ctx<'a> {
         match self.dom.nodes.get(id).map(|n| &n.data) {
             Some(NodeData::Element(_)) => match self.style(id).display {
                 Display::None => false,
+                _ if matches!(
+                    self.style(id).position,
+                    Position::Absolute | Position::Fixed
+                ) =>
+                {
+                    false
+                }
                 _ if self.style(id).float != Side::None => true,
                 // ponytail: an inline containing blocks becomes a block; its inline decorations are lost
                 Display::Inline | Display::InlineBlock => self.contains_block(id),
@@ -864,6 +1020,39 @@ impl<'a> Ctx<'a> {
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
         }
+        if s.position != Position::Static {
+            // Boxes positioned against this one, inside its padding box.
+            let padding_box = (bx + bl, top + bt, bw - bl - br, (bh - bt - bb).max(0.0));
+            let mut guard = 0;
+            while let Some(i) = self.pending.iter().rposition(|p| p.cb == Some(id)) {
+                guard += 1;
+                if guard > 100_000 {
+                    break;
+                }
+                let p = self.pending.remove(i);
+                self.absolute(p, padding_box);
+            }
+        }
+        if s.position == Position::Relative {
+            let pct = |v: Size| match v {
+                Size::Pt(p) => Some(p),
+                Size::Percent(p) => Some(p * cw / 100.0),
+                Size::Auto => None,
+            };
+            let [t, r, b, l] = s.inset;
+            // ponytail: percentage top and bottom need a definite containing height; treated as 0
+            let dy = match (t, b) {
+                (Size::Pt(t), _) => t,
+                (_, Size::Pt(b)) => -b,
+                _ => 0.0,
+            };
+            let dx = pct(l).or(pct(r).map(|r| -r)).unwrap_or(0.0);
+            if dx != 0.0 || dy != 0.0 {
+                for item in self.items.get_mut(deco..).into_iter().flatten() {
+                    *item = item.shifted(dx, dy);
+                }
+            }
+        }
         self.last_box = BoxSlots {
             deco,
             count: reserved,
@@ -1035,6 +1224,25 @@ impl<'a> Ctx<'a> {
                 }
                 out.push(piece(text, font, false));
             }
+            NodeData::Element(_)
+                if s.display != Display::None
+                    && matches!(s.position, Position::Absolute | Position::Fixed) =>
+            {
+                if self.measuring {
+                    return;
+                }
+                let cb = if s.position == Position::Fixed {
+                    None
+                } else {
+                    self.containing_block(id)
+                };
+                self.pending.push(Pending {
+                    id,
+                    cb,
+                    static_pos: self.static_pos,
+                    piece: Some(out.len()),
+                });
+            }
             NodeData::Element(el) if s.display != Display::None => {
                 let brk = el.tag == "br";
                 if brk || el.tag == "img" {
@@ -1073,6 +1281,8 @@ impl<'a> Ctx<'a> {
         let cs = self.style(container);
         let mut pieces = Vec::new();
         let mut prev_space = true;
+        self.static_pos = (x, flow.y + flow.collapsed());
+        let first_pending = self.pending.len();
         for &id in run {
             self.collect(id, None, self.link, w, &mut prev_space, &mut pieces);
         }
@@ -1139,6 +1349,8 @@ impl<'a> Ctx<'a> {
         }
         flow.resolve();
 
+        let mut placed: Vec<Option<(f32, f32)>> = vec![None; pieces.len()];
+        let mut end = self.static_pos;
         for (i, line) in lines.iter().enumerate() {
             let (Some(&top), Some(&(above, below))) = (tops.get(i), heights.get(i)) else {
                 continue;
@@ -1166,6 +1378,11 @@ impl<'a> Ctx<'a> {
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
                 };
+                if let Some(slot) = placed.get_mut(first.piece)
+                    && slot.is_none()
+                {
+                    *slot = Some((pen, top));
+                }
                 let Some(p) = pieces.get(first.piece) else {
                     continue;
                 };
@@ -1189,7 +1406,21 @@ impl<'a> Ctx<'a> {
                 self.emit_run(p, text, pen, baseline, width, word_spacing);
                 pen += width;
             }
+            end = (pen, top);
             flow.y = baseline + below;
+        }
+        // Absolute boxes inside the run start where the next content landed.
+        for p in self.pending.get_mut(first_pending..).into_iter().flatten() {
+            if let Some(k) = p.piece.take() {
+                p.static_pos = placed
+                    .get(k..)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .next()
+                    .copied()
+                    .unwrap_or(end);
+            }
         }
         true
     }

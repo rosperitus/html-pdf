@@ -5,8 +5,8 @@ use std::rc::Rc;
 use crate::css::{
     self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
     Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Justify, Length,
-    LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet, Side, TextAlign, Track, TrackSize,
-    VerticalAlign, WhiteSpace,
+    LineHeight, ListStyle, PageRule, Position, Pseudo, Selector, Sheet, Side, TextAlign, Track,
+    TrackSize, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -33,6 +33,9 @@ pub struct Style {
     pub height: Size,
     pub float: Side,
     pub clear: Side,
+    pub position: Position,
+    /// `top`, `right`, `bottom`, `left`.
+    pub inset: [Size; 4],
     /// `Auto` for min sizes is `auto` (zero in block flow, the content
     /// minimum for flex items); for max sizes it is `none`.
     pub min_width: Size,
@@ -122,6 +125,8 @@ impl Style {
             height: Size::Auto,
             float: Side::None,
             clear: Side::None,
+            position: Position::Static,
+            inset: [Size::Auto; 4],
             min_width: Size::Auto,
             max_width: Size::Auto,
             min_height: Size::Auto,
@@ -164,6 +169,8 @@ impl Style {
             height: Size::Auto,
             float: Side::None,
             clear: Side::None,
+            position: Position::Static,
+            inset: [Size::Auto; 4],
             min_width: Size::Auto,
             max_width: Size::Auto,
             min_height: Size::Auto,
@@ -541,6 +548,8 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Height(l) => s.height = size(*l),
         Decl::Float(f) => s.float = *f,
         Decl::Clear(c) => s.clear = *c,
+        Decl::Position(p) => s.position = *p,
+        Decl::Inset(side, l) => set(&mut s.inset, *side, size(*l)),
         Decl::MinWidth(l) => s.min_width = size(*l),
         Decl::MaxWidth(l) => s.max_width = size(*l),
         Decl::MinHeight(l) => s.min_height = size(*l),

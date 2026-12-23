@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<meta name="description" content="absolute boxes sit in the padding box of the nearest positioned ancestor and leave the flow alone; relative shifts a block; fixed repeats at the top of every page">
+<meta name="pages" content="2">
+<meta name="page-1" content="Wm">
+<meta name="page-2" content="Wm">
+<meta name="x" content="Wm 0">
+<meta name="x" content="Abs 220">
+<meta name="x" content="Corner 50">
+<meta name="x" content="Rel 30">
+<meta name="row" content="Flow Abs">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p { margin: 0 }
+.wm { position: fixed; top: 0; left: 0 }
+.box { position: relative; margin: 20pt 0 0 50pt; height: 60pt }
+.abs { position: absolute; top: 0; right: 0; width: 40pt }
+.corner { position: absolute; bottom: 0; left: 0 }
+.rel { position: relative; left: 30pt }
+</style>
+<div class="wm">Wm</div>
+<div class="box"><p>Flow</p><div class="abs">Abs</div><div class="corner">Corner</div></div>
+<p class="rel">Rel</p>
+<p style="break-before: page">Second</p>
