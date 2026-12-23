@@ -66,6 +66,19 @@ fn survives_hostile_input() {
         "<div style='float: left; width: 1pt; height: 500pt'>f</div>".repeat(3000),
         "word ".repeat(500)
     );
+    let laughs = format!(
+        "<style>:root {{ --a0: xx; {} }} p {{ font-family: var(--a39); color: var(--c, var(--d, var(--e))) }}</style><p>x</p>",
+        (1..40)
+            .map(|i| format!("--a{i}: var(--a{p}) var(--a{p}) var(--a{p});", p = i - 1))
+            .collect::<String>()
+    );
+    let scoped_vars = format!(
+        "<style>:root {{ {} }}</style>{}",
+        (0..2000)
+            .map(|i| format!("--v{i}: {i}pt;"))
+            .collect::<String>(),
+        "<div style='--a: 1pt; padding: var(--v7) var('>x</div>".repeat(5000)
+    );
     let grid = "<div style='display: grid; grid-template-columns: repeat(100000, 1fr) \
                 repeat(auto-fill, minmax(0, 1fr)); gap: -5pt'>\
                 <i style='grid-column: 99999 / -99999'>a</i><i style='grid-column: span 4000000000'>b</i>\
@@ -87,6 +100,8 @@ fn survives_hostile_input() {
         deep_flex.as_str(),
         many_items.as_str(),
         deep_absolute.as_str(),
+        laughs.as_str(),
+        scoped_vars.as_str(),
         fixed_everywhere.as_str(),
         floats.as_str(),
         "<div style='position: absolute; inset: -1e9pt 50% nan auto; width: -5%'>a</div>",

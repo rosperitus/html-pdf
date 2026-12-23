@@ -1,5 +1,6 @@
 //! Cascade and computed style (CSS 2.1 §6).
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::css::{
@@ -58,6 +59,8 @@ pub struct Style {
     pub decoration: Decoration,
     pub white_space: WhiteSpace,
     pub hyphens: Hyphens,
+    /// Custom properties, inherited, with their own `var()`s resolved.
+    pub vars: Option<Rc<Vars>>,
     pub break_before: Break,
     pub break_after: Break,
     pub break_inside: Break,
@@ -145,6 +148,7 @@ impl Style {
             decoration: Decoration::default(),
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
+            vars: None,
             break_before: Break::Auto,
             break_after: Break::Auto,
             break_inside: Break::Auto,
@@ -490,6 +494,35 @@ pub fn margin_box(root: &Style, decls: &[(Decl, bool)]) -> Style {
 /// Applies cascaded declarations, in increasing precedence, on top of `parent`.
 fn computed(parent: &Style, decls: &[&Decl], rem: f32) -> Style {
     let mut s = Style::inherit(parent);
+    // Custom properties first: any declaration of the element may use them.
+    let customs: Vec<(&Rc<str>, &Rc<str>)> = decls
+        .iter()
+        .filter_map(|d| match d {
+            Decl::Custom(n, v) => Some((n, v)),
+            _ => None,
+        })
+        .collect();
+    if !customs.is_empty() {
+        s.vars = Some(Rc::new(resolve_vars(&parent.vars, &customs)));
+    }
+    let expanded: Vec<Decl>;
+    let decls: Vec<&Decl> = if decls.iter().any(|d| matches!(d, Decl::Var(..))) {
+        let vars = &s.vars;
+        let lookup = |n: &str| lookup_var(vars, n);
+        expanded = decls
+            .iter()
+            .flat_map(|d| match d {
+                Decl::Var(name, value) => css::substitute(value, &lookup)
+                    .and_then(|v| css::expand_var(name, &v))
+                    .unwrap_or_default(),
+                d => vec![(*d).clone()],
+            })
+            .collect();
+        expanded.iter().collect()
+    } else {
+        decls.to_vec()
+    };
+    let decls = decls.as_slice();
     // Font size first: em units in every other property depend on it.
     for decl in decls {
         match decl {
@@ -508,6 +541,58 @@ fn computed(parent: &Style, decls: &[&Decl], rem: f32) -> Style {
         }
     }
     s
+}
+
+/// The custom properties an element sets, over those of its ancestors.
+/// Elements share their ancestors' scopes instead of copying them.
+#[derive(Debug, PartialEq)]
+pub struct Vars {
+    /// `None` is a value that failed to resolve: it hides the inherited one.
+    own: HashMap<Rc<str>, Option<Rc<str>>>,
+    parent: Option<Rc<Vars>>,
+}
+
+fn lookup_var(vars: &Option<Rc<Vars>>, name: &str) -> Option<Rc<str>> {
+    let mut scope = vars.as_deref();
+    while let Some(v) = scope {
+        if let Some(value) = v.own.get(name) {
+            return value.clone();
+        }
+        scope = v.parent.as_deref();
+    }
+    None
+}
+
+/// The custom property scope of an element setting `customs`, in cascade
+/// order, under `parent`. A value's `var()`s resolve against the others,
+/// with a depth limit against cycles.
+fn resolve_vars(parent: &Option<Rc<Vars>>, customs: &[(&Rc<str>, &Rc<str>)]) -> Vars {
+    let raw: HashMap<&str, &str> = customs.iter().map(|(n, v)| (&***n, &***v)).collect();
+    fn get(
+        name: &str,
+        raw: &HashMap<&str, &str>,
+        parent: &Option<Rc<Vars>>,
+        depth: u8,
+    ) -> Option<Rc<str>> {
+        let Some(v) = raw.get(name) else {
+            return lookup_var(parent, name);
+        };
+        if !v.contains("var(") {
+            return Some(Rc::from(*v));
+        }
+        if depth == 0 {
+            return None;
+        }
+        css::substitute(v, &|n| get(n, raw, parent, depth - 1)).map(Rc::from)
+    }
+    let own = raw
+        .keys()
+        .map(|name| (Rc::from(*name), get(name, &raw, parent, 16)))
+        .collect();
+    Vars {
+        own,
+        parent: parent.clone(),
+    }
 }
 
 /// Final border-style per side.
@@ -540,7 +625,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
                 *w = abs(*l, em, rem);
             }
         }
-        Decl::BorderStyle(..) => {}
+        Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
         Decl::BorderColor(side, c) => {
             if let Some(slot) = s.border_color.get_mut(*side) {
                 *slot = *c;
@@ -1087,6 +1172,32 @@ mod tests {
         for id in ["no1", "no2", "no3"] {
             assert!(!red(id), "{id}");
         }
+    }
+
+    #[test]
+    fn custom_properties() {
+        let src = r#"<style>
+            :root { --brand: #ff0000; --pad: 4pt; --gap: var(--pad); --x: var(--y); --y: var(--x) }
+            #d { color: var(--brand); padding: var(--gap) var(--none, 2pt);
+                 border: 1pt solid var(--brand); margin-top: var(--missing) }
+            #s { --brand: #0000ff; color: var(--brand) }
+            #c { color: var(--x); margin-left: calc(var(--pad) * 2 + 1pt) }
+            </style><div id=d><span id=s>a</span><i id=c>b</i></div>"#;
+        let d = style_of(src, "d");
+        assert_eq!((d.color.r, d.color.b), (255, 0));
+        assert_eq!(
+            d.padding,
+            [Size::Pt(4.0), Size::Pt(2.0), Size::Pt(4.0), Size::Pt(2.0)]
+        );
+        assert_eq!(d.border_style, [BorderStyle::Solid; 4]);
+        assert_eq!(d.border_color[0].map(|c| c.r), Some(255));
+        // A missing variable without fallback drops the declaration.
+        assert_eq!(d.margin[0], Size::Pt(0.0));
+        // Redefined below: inherited by descendants of the redefinition only.
+        assert_eq!(style_of(src, "s").color.b, 255);
+        // A cycle is invalid: the color is inherited.
+        assert_eq!(style_of(src, "c").color.r, 255);
+        assert_eq!(style_of(src, "c").margin[3], Size::Pt(9.0));
     }
 
     #[test]

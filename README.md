@@ -172,6 +172,13 @@ Old presentational attributes act as author rules of lowest priority, as in brow
 `cellpadding` and `cellspacing` on tables, `align` on blocks and `<font color>`. That is
 enough for HTML email templates and other old table layouts.
 
+**Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
+`var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable
+may refer to others, and cycles or missing variables without a fallback drop the
+declaration. `calc()` works when its terms share a unit kind, such as `calc(var(--gap) * 2)`
+or `calc(1in - 12pt)`; mixing percentages with absolute lengths (`calc(100% - 20pt)`) is not
+supported and drops the declaration.
+
 **Selectors.** Type, `.class`, `#id`, `*`, attributes (`[a]`, `=`, `~=`, `^=`, `$=`, `*=`,
 `|=`), all four combinators (` `, `>`, `+`, `~`) and comma groups. Pseudo-classes:
 `:first-child`, `:last-child`, `:only-child`, `:nth-child()`, `:nth-last-child()`, their

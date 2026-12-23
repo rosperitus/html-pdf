@@ -348,6 +348,11 @@ pub enum Decl {
     GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
+    /// A custom property `--name: value`.
+    Custom(Rc<str>, Rc<str>),
+    /// A property whose value uses `var()`: parsed once the variables of
+    /// the element are known.
+    Var(Rc<str>, Rc<str>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -979,10 +984,69 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             value.truncate(bang);
             value.truncate(value.trim_end().len());
         }
-        if let Some(decls) = expand(&name, &value) {
+        if value.len() > MAX_VAR_LEN {
+            continue;
+        }
+        if name.starts_with("--") {
+            out.push((Decl::Custom(name.into(), value.into()), important));
+        } else if value.contains("var(") {
+            out.push((Decl::Var(name.into(), value.into()), important));
+        } else if let Some(decls) = expand(&name, &value) {
             out.extend(decls.into_iter().map(|d| (d, important)));
         }
     }
+}
+
+/// Longest value, with variables substituted, that is still parsed.
+const MAX_VAR_LEN: usize = 16 * 1024;
+
+/// Parses `name: value` after `var()` substitution.
+pub(crate) fn expand_var(name: &str, value: &str) -> Option<Vec<Decl>> {
+    expand(name, value)
+}
+
+/// Replaces every `var(--name)` or `var(--name, fallback)` in `value` with
+/// `lookup(name)` or the fallback. `None` when a variable is missing without
+/// a fallback, or the result grows past the length limit.
+pub(crate) fn substitute(value: &str, lookup: &dyn Fn(&str) -> Option<Rc<str>>) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = value;
+    while let Some(at) = rest.find("var(") {
+        out.push_str(rest.get(..at)?);
+        let inner_start = at + 4;
+        // The matching parenthesis, for fallbacks that contain calls.
+        let mut depth = 1;
+        let mut close = None;
+        for (i, c) in rest.get(inner_start..)?.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(inner_start + i);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let close = close?;
+        let inner = rest.get(inner_start..close)?;
+        let (name, fallback) = match inner.split_once(',') {
+            Some((n, f)) => (n.trim(), Some(f.trim())),
+            None => (inner.trim(), None),
+        };
+        match lookup(name) {
+            Some(v) => out.push_str(&v),
+            None => out.push_str(&substitute(fallback?, lookup)?),
+        }
+        if out.len() > MAX_VAR_LEN {
+            return None;
+        }
+        rest = rest.get(close + 1..)?;
+    }
+    out.push_str(rest);
+    (out.len() <= MAX_VAR_LEN).then_some(out)
 }
 
 /// Expands one declaration into longhands. `value` is lowercase and trimmed.
@@ -1038,8 +1102,8 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             one(Decl::Inset(side, length(value)?))
         }
         "inset" => {
-            let parts: Vec<Length> = value
-                .split_whitespace()
+            let parts: Vec<Length> = split_ws(value)
+                .into_iter()
                 .map(length)
                 .collect::<Option<_>>()?;
             let get = |i: usize| parts.get(i).copied();
@@ -1694,6 +1758,9 @@ pub fn length(v: &str) -> Option<Length> {
     if v == "auto" {
         return Some(Length::Auto);
     }
+    if let Some(expr) = v.strip_prefix("calc(").and_then(|r| r.strip_suffix(')')) {
+        return calc(expr);
+    }
     let (n, unit) = number(v)?;
     Some(match unit {
         "" if n == 0.0 => Length::Pt(0.0),
@@ -1780,6 +1847,130 @@ pub fn color(v: &str) -> Option<Color> {
         .iter()
         .find(|(n, _)| *n == v)
         .map(|&(_, c)| Color::rgb(c))
+}
+
+/// Folds a `calc()` expression into one length. Terms must share a unit
+/// kind (absolute, em, rem or percent) so that the result needs no layout
+/// context; `calc(100% - 20pt)` and the like are dropped.
+// ponytail: no mixed percent and absolute terms; add a combined length kind if templates need them
+fn calc(expr: &str) -> Option<Length> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Number,
+        Pt,
+        Em,
+        Rem,
+        Percent,
+    }
+    struct Parser<'a> {
+        s: &'a str,
+        pos: usize,
+        depth: u8,
+    }
+    impl<'a> Parser<'a> {
+        fn rest(&self) -> &'a str {
+            self.s.get(self.pos..).unwrap_or("")
+        }
+        fn skip_ws(&mut self) {
+            let trimmed = self.rest().trim_start();
+            self.pos = self.s.len() - trimmed.len();
+        }
+        fn eat(&mut self, c: char) -> bool {
+            self.skip_ws();
+            if self.rest().starts_with(c) {
+                self.pos += c.len_utf8();
+                true
+            } else {
+                false
+            }
+        }
+        fn sum(&mut self) -> Option<(Kind, f32)> {
+            let (kind, mut v) = self.product()?;
+            loop {
+                self.skip_ws();
+                let sign = if self.rest().starts_with("+ ") {
+                    1.0
+                } else if self.rest().starts_with("- ") {
+                    -1.0
+                } else {
+                    return Some((kind, v));
+                };
+                self.pos += 1;
+                let (k, w) = self.product()?;
+                if k != kind {
+                    return None;
+                }
+                v += sign * w;
+            }
+        }
+        fn product(&mut self) -> Option<(Kind, f32)> {
+            let (mut kind, mut v) = self.factor()?;
+            loop {
+                if self.eat('*') {
+                    let (k, w) = self.factor()?;
+                    match (kind, k) {
+                        (_, Kind::Number) => v *= w,
+                        (Kind::Number, k) => (kind, v) = (k, v * w),
+                        _ => return None,
+                    }
+                } else if self.eat('/') {
+                    let (k, w) = self.factor()?;
+                    if k != Kind::Number || w == 0.0 {
+                        return None;
+                    }
+                    v /= w;
+                } else {
+                    return Some((kind, v));
+                }
+            }
+        }
+        fn factor(&mut self) -> Option<(Kind, f32)> {
+            self.skip_ws();
+            if self.rest().starts_with("calc(") {
+                self.pos += 4;
+            }
+            if self.eat('(') {
+                self.depth = self.depth.checked_add(1).filter(|&d| d <= 32)?;
+                let v = self.sum()?;
+                self.depth -= 1;
+                return self.eat(')').then_some(v);
+            }
+            let token_len = self
+                .rest()
+                .find(|c: char| c.is_whitespace() || matches!(c, '*' | '/' | '(' | ')'))
+                .unwrap_or(self.rest().len());
+            let token = self.rest().get(..token_len)?;
+            self.pos += token_len;
+            if let Ok(n) = token.parse::<f32>() {
+                return Some((Kind::Number, n));
+            }
+            Some(match length(token)? {
+                Length::Pt(v) => (Kind::Pt, v),
+                Length::Em(v) => (Kind::Em, v),
+                Length::Rem(v) => (Kind::Rem, v),
+                Length::Percent(v) => (Kind::Percent, v),
+                Length::Auto => return None,
+            })
+        }
+    }
+    let mut p = Parser {
+        s: expr,
+        pos: 0,
+        depth: 0,
+    };
+    let (kind, v) = p.sum()?;
+    p.skip_ws();
+    if !p.rest().is_empty() || !v.is_finite() {
+        return None;
+    }
+    Some(match kind {
+        Kind::Pt => Length::Pt(v),
+        Kind::Number if v == 0.0 => Length::Pt(0.0),
+        Kind::Number => return None,
+        Kind::Em => Length::Em(v),
+        Kind::Rem => Length::Rem(v),
+        Kind::Percent => Length::Percent(v),
+    })
 }
 
 fn split_ws(v: &str) -> Vec<&str> {
@@ -2031,6 +2222,26 @@ const NAMED_COLORS: &[(&str, u32)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calc_folds_one_unit_kind() {
+        assert_eq!(length("calc(10px + 2pt)"), Some(Length::Pt(9.5)));
+        assert_eq!(length("calc(2 * (1em + 0.5em))"), Some(Length::Em(3.0)));
+        assert_eq!(length("calc(100% / 3)"), Some(Length::Percent(100.0 / 3.0)));
+        assert_eq!(length("calc(1in - 2 * 6pt)"), Some(Length::Pt(60.0)));
+        for bad in [
+            "calc(100% - 20pt)",
+            "calc(1pt * 2pt)",
+            "calc(1pt / 0)",
+            "calc(1pt -2pt)",
+            "calc(3)",
+            "calc((((1pt)",
+        ] {
+            assert_eq!(length(bad), None, "{bad}");
+        }
+        let deep = format!("calc({}1pt{})", "(".repeat(100), ")".repeat(100));
+        assert_eq!(length(&deep), None);
+    }
 
     fn decls(block: &str) -> Vec<Decl> {
         let mut out = Vec::new();
