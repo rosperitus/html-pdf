@@ -286,6 +286,8 @@ fn compute(
     if let Some(attr) = el.attr("style") {
         css::parse_decls(attr, &mut inline);
     }
+    let mut hints = Vec::new();
+    css::parse_decls(&presentational_hints(tree.dom, id, el), &mut hints);
 
     // (origin, specificity, order): UA < author < author !important.
     let mut matched: Vec<((u8, u32, usize), &Decl)> = Vec::new();
@@ -305,6 +307,10 @@ fn compute(
             matched.push(((origin, spec, order), decl));
         }
     }
+    // Attribute hints come first among author rules, with specificity 0.
+    for (decl, _) in &hints {
+        matched.push(((1, 0, 0), decl));
+    }
     for (decl, important) in &inline {
         matched.push(((1 + u8::from(*important), u32::MAX, usize::MAX), decl));
     }
@@ -312,6 +318,136 @@ fn compute(
 
     let decls: Vec<&Decl> = matched.into_iter().map(|(_, d)| d).collect();
     computed(parent, &decls, rem)
+}
+
+/// CSS for the presentational attributes of `el` (WHATWG HTML §15.3):
+/// `bgcolor`, `align`, `valign`, `width`, `height`, `nowrap`, and on tables
+/// `border`, `cellpadding` and `cellspacing`, which also style the cells.
+fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
+    let mut css = String::new();
+    let mut add = |prop: &str, value: &str| {
+        // An attribute value must not smuggle in declarations of its own.
+        if value.contains([';', '{', '}', '!', '\\']) || value.contains("/*") {
+            return;
+        }
+        css.push_str(prop);
+        css.push(':');
+        css.push_str(value);
+        css.push(';');
+    };
+    let tag = el.tag.as_str();
+    let cell = matches!(tag, "td" | "th");
+    let row_or_group = matches!(tag, "tr" | "thead" | "tbody" | "tfoot");
+    if let Some(c) = el
+        .attr("bgcolor")
+        .filter(|_| cell || row_or_group || matches!(tag, "table" | "body"))
+    {
+        add("background-color", &legacy_color(c));
+    }
+    if let Some(c) = el.attr("color").filter(|_| tag == "font") {
+        add("color", &legacy_color(c));
+    }
+    if let Some(c) = el.attr("text").filter(|_| tag == "body") {
+        add("color", &legacy_color(c));
+    }
+    if let Some(a) = el.attr("align").map(str::to_ascii_lowercase) {
+        if tag == "table" {
+            // ponytail: align=left|right on tables would float; they stay in flow
+            if a == "center" {
+                add("margin-left", "auto");
+                add("margin-right", "auto");
+            } else if a == "right" {
+                add("margin-left", "auto");
+            }
+        } else if cell
+            || row_or_group
+            || matches!(
+                tag,
+                "div" | "p" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "caption"
+            )
+        {
+            add("text-align", &a);
+        }
+    }
+    if let Some(v) = el.attr("valign").filter(|_| cell || row_or_group) {
+        add("vertical-align", v);
+    }
+    if (cell || matches!(tag, "table" | "hr"))
+        && let Some(w) = el.attr("width").and_then(dimension)
+    {
+        add("width", &w);
+    }
+    if (cell || matches!(tag, "table" | "tr"))
+        && let Some(h) = el.attr("height").and_then(dimension)
+    {
+        add("height", &h);
+    }
+    if cell && el.attr("nowrap").is_some() {
+        add("white-space", "nowrap");
+    }
+    if tag == "table" {
+        if let Some(b) = table_border(el) {
+            add("border", &format!("{b}px solid gray"));
+        }
+        if let Some(n) = el.attr("cellspacing").and_then(legacy_int) {
+            add("border-spacing", &format!("{n}px"));
+        }
+    }
+    if cell {
+        // The nearest table: cell, row, row group, table.
+        let table = std::iter::successors(Some(id), |&n| dom.nodes.get(n)?.parent)
+            .skip(1)
+            .take(3)
+            .filter_map(|n| dom.element(n))
+            .find(|e| e.tag == "table");
+        if let Some(t) = table {
+            if table_border(t).is_some_and(|b| b > 0) {
+                add("border", "1px solid gray");
+            }
+            if let Some(n) = t.attr("cellpadding").and_then(legacy_int) {
+                add("padding", &format!("{n}px"));
+            }
+        }
+    }
+    css
+}
+
+/// `border` on a table: its width in pixels; present but not a number is 1.
+fn table_border(table: &Element) -> Option<u32> {
+    table.attr("border").map(|v| legacy_int(v).unwrap_or(1))
+}
+
+/// Leading digits of an attribute value, as HTML parses integers: `"4px"` is 4.
+fn legacy_int(v: &str) -> Option<u32> {
+    let digits: String = v
+        .trim_start()
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
+}
+
+/// A `width` or `height` attribute as CSS: `"300"` is `300px`, `"50%"` stays.
+fn dimension(v: &str) -> Option<String> {
+    let v = v.trim();
+    let end = v
+        .char_indices()
+        .find(|&(_, c)| !(c.is_ascii_digit() || c == '.'))
+        .map_or(v.len(), |(i, _)| i);
+    let n: f32 = v.get(..end)?.parse().ok()?;
+    let percent = v.get(end..).is_some_and(|r| r.starts_with('%'));
+    Some(if percent {
+        format!("{n}%")
+    } else {
+        format!("{n}px")
+    })
+}
+
+/// Colors in attributes may omit the `#` of hex values.
+fn legacy_color(v: &str) -> String {
+    let v = v.trim();
+    let hex = matches!(v.len(), 3 | 6) && v.chars().all(|c| c.is_ascii_hexdigit());
+    if hex { format!("#{v}") } else { v.to_owned() }
 }
 
 /// Style of a page-margin box: it inherits from the root element.
@@ -912,6 +1048,39 @@ mod tests {
         for id in ["no1", "no2", "no3"] {
             assert!(!red(id), "{id}");
         }
+    }
+
+    #[test]
+    fn presentational_attributes() {
+        let src = r#"<style>.styled td { padding: 9px }</style>
+            <table id=t border=2 cellpadding="4" cellspacing=0 width="80%" align=center bgcolor=ffeeee>
+            <tr valign=top><td id=c align=right width=50 nowrap>1</td><td id=d bgcolor="red; display: none">2</td></tr></table>
+            <table class=styled><tr><td id=s>3</td></tr></table>
+            <table border><tr><td id=b>4</td></tr></table>
+            <p align=center id=p>x</p><div bgcolor=red id=v>y</div>"#;
+        let t = style_of(src, "t");
+        assert_eq!(t.border_width, [1.5; 4]);
+        assert_eq!(t.border_spacing, (0.0, 0.0));
+        assert_eq!(t.width, Size::Percent(80.0));
+        assert_eq!((t.margin[1], t.margin[3]), (Size::Auto, Size::Auto));
+        assert_eq!(t.background.map(|c| (c.r, c.g, c.b)), Some((255, 238, 238)));
+        let c = style_of(src, "c");
+        assert_eq!(c.padding, [Size::Pt(3.0); 4]);
+        assert_eq!(c.border_width, [0.75; 4]);
+        assert_eq!(c.text_align, TextAlign::Right);
+        assert_eq!(c.vertical_align, VerticalAlign::Top);
+        assert_eq!(c.width, Size::Pt(37.5));
+        assert_eq!(c.white_space, WhiteSpace::NoWrap);
+        // A value with a semicolon is dropped, not split into declarations.
+        let d = style_of(src, "d");
+        assert_eq!((d.background, d.display), (None, Display::TableCell));
+        // Author rules beat the hints.
+        assert_eq!(style_of(src, "s").padding, [Size::Pt(6.75); 4]);
+        // `border` without a number is 1px and gives cells a border too.
+        assert_eq!(style_of(src, "b").border_width, [0.75; 4]);
+        assert_eq!(style_of(src, "p").text_align, TextAlign::Center);
+        // bgcolor is not a hint on a div.
+        assert_eq!(style_of(src, "v").background, None);
     }
 
     #[test]

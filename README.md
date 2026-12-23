@@ -167,6 +167,10 @@ and decodes numeric and common named character references.
 **CSS sources.** `<style>` elements, `style` attributes and `<link rel="stylesheet">` files
 returned by `resources`, cascaded in document order. `@import` is not followed. `@media print`
 and `@media all` apply, other media do not; the same goes for the `media` attribute of `<link>`.
+Old presentational attributes act as author rules of lowest priority, as in browsers:
+`bgcolor`, `align`, `valign`, `width`, `height` and `nowrap` on tables and cells, `border`,
+`cellpadding` and `cellspacing` on tables, `align` on blocks and `<font color>`. That is
+enough for HTML email templates and other old table layouts.
 
 **Selectors.** Type, `.class`, `#id`, `*`, attributes (`[a]`, `=`, `~=`, `^=`, `$=`, `*=`,
 `|=`), all four combinators (` `, `>`, `+`, `~`) and comma groups. Pseudo-classes:
