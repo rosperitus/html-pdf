@@ -191,8 +191,9 @@ Styles are those of `list-style-type`. Lists still number their markers on their
 
 **Formatting contexts.** `overflow` other than `visible`, `display: flow-root`, floats, table
 cells and flex items contain the floats inside them and keep their children's margins in, so
-the usual clearfix tricks work. `overflow` does not clip, and such a box does not narrow
-beside floats outside it.
+the usual clearfix tricks work. Such boxes, tables, flex and grid containers and block images
+sit beside floats outside them, narrowed to the room left, or below them when the room is
+narrower than their content. `overflow` does not clip.
 
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable

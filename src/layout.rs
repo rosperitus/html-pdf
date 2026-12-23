@@ -582,6 +582,60 @@ impl<'a> Ctx<'a> {
         (l, r.max(l))
     }
 
+    /// Where block `id` goes in the content box at `x`, `w` wide. Boxes that
+    /// start their own formatting context, tables and images do not overlap
+    /// floats (CSS 2.1 §9.5): they narrow to the room beside them, or move
+    /// below the floats that leave too little.
+    fn beside_floats(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) -> (f32, f32) {
+        let s = self.style(id);
+        let avoids = s.new_context.contains(&true)
+            || matches!(s.display, Display::Table | Display::Flex | Display::Grid)
+            || self.dom.element(id).is_some_and(|e| e.tag == "img");
+        if self.floats.is_empty() || !avoids || s.position == Position::Absolute {
+            return (x, w);
+        }
+        let mt = match s.margin[0] {
+            Size::Pt(p) => p,
+            Size::Percent(p) => p * w / 100.0,
+            Size::Auto => 0.0,
+        };
+        let start = flow.y + flow.collapsed().max(mt);
+        let active: Vec<FloatBox> = self
+            .floats
+            .iter()
+            .filter(|f| f.bottom > start + EPS && f.x0 < x + w && f.x1 > x)
+            .copied()
+            .collect();
+        if active.is_empty() {
+            return (x, w);
+        }
+        // An auto width shrinks down to the content's narrowest; a set one does not.
+        let (min, max) = self.block_widths(id);
+        let need = if s.width == Size::Auto { min } else { max }.min(w);
+        let mut y = start;
+        for _ in 0..=active.len().min(64) {
+            let (l, r) = Self::band(&active, x, w, y, y + 1.0);
+            if r - l + EPS >= need {
+                break;
+            }
+            let next = active
+                .iter()
+                .filter(|f| f.top < y + 1.0 && f.bottom > y + EPS)
+                .map(|f| f.bottom)
+                .fold(f32::INFINITY, f32::min);
+            if !next.is_finite() {
+                break;
+            }
+            y = next;
+        }
+        if y > start {
+            flow.resolve();
+            flow.y = y;
+        }
+        let (l, r) = Self::band(&active, x, w, y, y + 1.0);
+        (l, r - l)
+    }
+
     /// The lowest bottom of the floats `side` clears.
     fn clear_y(&self, side: Side) -> f32 {
         self.floats
@@ -808,7 +862,8 @@ impl<'a> Ctx<'a> {
                 let mut mark = self.mark(flow);
                 let (lines, prev_end) = (flow.line_tops.len(), flow.y);
                 self.ordinal = ordinal;
-                self.block(c, x, w, flow);
+                let (bx, bw) = self.beside_floats(c, x, w, flow);
+                self.block(c, bx, bw, flow);
                 if let Some((m, prev, prev_ordinal)) = keep.take()
                     && !self.retrying
                     && self.style(c).break_before != Break::Page
@@ -2681,6 +2736,27 @@ mod tests {
             t.iter().any(|t| t.2 == "after" && t.0 > 15.9 && t.1 < 40.0),
             "{t:?}"
         );
+    }
+
+    #[test]
+    fn contexts_avoid_floats() {
+        let l = lay(
+            "<div style='float: left; width: 50pt; height: 30pt'></div>\
+             <div style='overflow: hidden; background: red'>beside</div>\
+             <table style='width: 180pt'><tr><td>below</td></tr></table>",
+            200.0,
+        );
+        let t = texts(&l);
+        let at = |s: &str| t.iter().find(|t| t.2 == s).map(|t| (t.0, t.1)).unwrap();
+        // Narrowed beside the float, its background too.
+        assert!(at("beside").0 >= 56.0 && at("beside").1 < 30.0, "{t:?}");
+        assert!(
+            rects(&l)
+                .iter()
+                .any(|r| (r.0 - 56.0).abs() < 0.01 && (r.2 - 138.0).abs() < 0.01)
+        );
+        // Too wide to fit beside: below the float.
+        assert!(at("below").1 > 36.0, "{t:?}");
     }
 
     #[test]
