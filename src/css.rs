@@ -101,6 +101,15 @@ impl Color {
     }
 }
 
+/// `border-style`; the 3D and double styles draw solid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Inline,
@@ -191,7 +200,7 @@ pub enum Decl {
     Padding(usize, Length),
     BorderWidth(usize, Length),
     /// `true` when a border is drawn (any style but none/hidden).
-    BorderStyle(usize, bool),
+    BorderStyle(usize, BorderStyle),
     /// `None` is `currentColor`.
     BorderColor(usize, Option<Color>),
     Width(Length),
@@ -818,7 +827,7 @@ fn side_decl(prop: &str, side: usize, value: &str) -> Option<Decl> {
 }
 
 /// `border` / `border-top` components: width, drawn, color. Missing ones reset to initial.
-fn border(tokens: &[&str]) -> Option<(Length, bool, Option<Color>)> {
+fn border(tokens: &[&str]) -> Option<(Length, BorderStyle, Option<Color>)> {
     let (mut w, mut s, mut c) = (None, None, None);
     for t in tokens {
         if let (None, Some(v)) = (s, border_style(t)) {
@@ -833,12 +842,12 @@ fn border(tokens: &[&str]) -> Option<(Length, bool, Option<Color>)> {
     }
     Some((
         w.unwrap_or(Length::Pt(2.25)),
-        s.unwrap_or(false),
+        s.unwrap_or(BorderStyle::None),
         c.flatten(),
     ))
 }
 
-fn border_decls(side: usize, w: Length, s: bool, c: Option<Color>) -> [Decl; 3] {
+fn border_decls(side: usize, w: Length, s: BorderStyle, c: Option<Color>) -> [Decl; 3] {
     [
         Decl::BorderWidth(side, w),
         Decl::BorderStyle(side, s),
@@ -858,15 +867,15 @@ fn border_width(v: &str) -> Option<Length> {
     }
 }
 
-// ponytail: every visible style draws as solid
-fn border_style(v: &str) -> Option<bool> {
-    match v {
-        "none" | "hidden" => Some(false),
-        "solid" | "dotted" | "dashed" | "double" | "groove" | "ridge" | "inset" | "outset" => {
-            Some(true)
-        }
-        _ => None,
-    }
+fn border_style(v: &str) -> Option<BorderStyle> {
+    Some(match v {
+        "none" | "hidden" => BorderStyle::None,
+        "dashed" => BorderStyle::Dashed,
+        "dotted" => BorderStyle::Dotted,
+        // ponytail: double and the 3D styles draw solid
+        "solid" | "double" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
+        _ => return None,
+    })
 }
 
 fn border_color(v: &str) -> Option<Option<Color>> {
@@ -1429,7 +1438,7 @@ mod tests {
                     border_decls(
                         i,
                         Length::Pt(2.0),
-                        true,
+                        BorderStyle::Dashed,
                         Some(Color {
                             r: 255,
                             g: 0,
@@ -1440,7 +1449,10 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         );
-        assert_eq!(decls("border-left: none")[1], Decl::BorderStyle(3, false));
+        assert_eq!(
+            decls("border-left: none")[1],
+            Decl::BorderStyle(3, BorderStyle::None)
+        );
         assert_eq!(decls("border: 1px solid red blue"), []);
         assert_eq!(
             decls("font: italic bold 12px / 1.5 'Times New Roman', serif"),

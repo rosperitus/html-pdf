@@ -217,8 +217,8 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   fallback to another font yet, so emoji and arrows need a font that contains them.
 - No text shaping: no ligatures, kerning or complex scripts (Arabic, Devanagari). Latin,
   Cyrillic and Greek render correctly. Lines break at spaces only; there is no hyphenation.
-- Alpha in colors is ignored (`rgba(0 0 0 / 40%)` paints black); dashed and dotted borders
-  draw solid.
+- `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;
+  alpha in colors (`rgba(0 0 0 / 40%)`) works.
 - GIF, SVG, WebP and interlaced PNG images are skipped.
 - Form controls (`input`, `select`) are not drawn; their text content is.
 

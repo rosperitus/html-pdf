@@ -6,7 +6,9 @@ mod table;
 
 use std::collections::HashMap;
 
-use crate::css::{Break, Color, Display, Length, LineHeight, ListStyle, TextAlign, WhiteSpace};
+use crate::css::{
+    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, TextAlign, WhiteSpace,
+};
 use crate::font::Font;
 use crate::html::{Dom, NodeData};
 use crate::image::{self, Image};
@@ -42,6 +44,15 @@ pub enum Item {
         h: f32,
         image: usize,
     },
+    /// A dashed or dotted border side drawn along the rectangle's long axis.
+    Dashed {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        color: Color,
+        dotted: bool,
+    },
     /// Clickable area of an `<a href>`; `y` is the top edge.
     Link {
         x: f32,
@@ -63,6 +74,7 @@ impl Item {
             Item::Rect { x, y, .. }
             | Item::Text { x, y, .. }
             | Item::Image { x, y, .. }
+            | Item::Dashed { x, y, .. }
             | Item::Link { x, y, .. } => {
                 *x += dx;
                 *y += dy;
@@ -593,7 +605,7 @@ impl<'a> Ctx<'a> {
                 2 => (bx, bottom - bb, bw, bb),
                 _ => (bx, top, bl, bh),
             };
-            rects.push(Item::Rect { x, y, w, h, color });
+            rects.push(border(s.border_style[side], x, y, w, h, color));
         }
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
@@ -1255,6 +1267,21 @@ fn place_lines(
     tops
 }
 
+/// A border side as a rectangle in `style`.
+fn border(style: BorderStyle, x: f32, y: f32, w: f32, h: f32, color: Color) -> Item {
+    match style {
+        BorderStyle::Dashed | BorderStyle::Dotted => Item::Dashed {
+            x,
+            y,
+            w,
+            h,
+            color,
+            dotted: style == BorderStyle::Dotted,
+        },
+        BorderStyle::Solid | BorderStyle::None => Item::Rect { x, y, w, h, color },
+    }
+}
+
 fn heading_level(tag: &str) -> Option<u8> {
     match tag.as_bytes() {
         [b'h', d @ b'1'..=b'6'] => Some(d - b'0'),
@@ -1401,6 +1428,25 @@ mod tests {
             50.0,
             50.0,
         );
+    }
+
+    #[test]
+    fn border_styles() {
+        let l = lay(
+            "<div style='border: 1pt dashed; border-left-style: dotted; border-bottom: double 1pt'>x</div>",
+            100.0,
+        );
+        let kinds: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Dashed { dotted, .. } => Some(Some(*dotted)),
+                Item::Rect { .. } => Some(None),
+                _ => None,
+            })
+            .collect();
+        // top, right, bottom, left
+        assert_eq!(kinds, [Some(false), Some(false), None, Some(true)]);
     }
 
     #[test]

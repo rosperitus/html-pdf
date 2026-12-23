@@ -138,20 +138,17 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     };
     for item in lay.items {
         match item {
-            Item::Rect { x, y, w, h, color } if color.a > 0 && h > 0.0 && w > 0.0 => {
+            Item::Rect { y, w, h, color, .. } | Item::Dashed { y, w, h, color, .. }
+                if color.a > 0 && h > 0.0 && w > 0.0 =>
+            {
                 for p in page(y)..=page(y + h - 0.01) {
                     let top = p as f32 * page_h;
                     let (y0, y1) = (y.max(top), (y + h).min(top + page_h));
-                    put(
-                        p,
-                        Item::Rect {
-                            x,
-                            y: y0,
-                            w,
-                            h: y1 - y0,
-                            color,
-                        },
-                    )?;
+                    let mut piece = item.clone();
+                    if let Item::Rect { y, h, .. } | Item::Dashed { y, h, .. } = &mut piece {
+                        (*y, *h) = (y0, y1 - y0);
+                    }
+                    put(p, piece)?;
                 }
             }
             Item::Text { y, color, .. } if color.a > 0 => put(page(y), item)?,
@@ -234,6 +231,14 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         for item in items {
             match item {
                 Item::Rect { x, y, w, h, color } => doc.rect(*x, *y, *w, *h, *color),
+                Item::Dashed {
+                    x,
+                    y,
+                    w,
+                    h,
+                    color,
+                    dotted,
+                } => doc.dashed(*x, *y, *w, *h, *color, *dotted),
                 Item::Image { x, y, w, h, image } => doc.image(*x, *y, *w, *h, *image),
                 Item::Link { x, y, w, h, href } => {
                     if let Some(target) = link_target(href, &anchors) {

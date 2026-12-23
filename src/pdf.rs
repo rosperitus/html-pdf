@@ -4,7 +4,7 @@
 //! is a sequence of 2-byte glyph ids. A ToUnicode CMap maps them back to
 //! characters for search and copy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -19,6 +19,8 @@ pub struct Document<'f> {
     images: Vec<Image>,
     pages: Vec<Page>,
     outline: Vec<Bookmark>,
+    /// Alpha values used; each becomes an ExtGState `/GA<alpha>`.
+    alphas: BTreeSet<u8>,
 }
 
 /// Where a link goes.
@@ -46,12 +48,18 @@ struct Page {
     height: f32,
     content: String,
     fill: Option<Color>,
+    /// Current fill and stroke alpha.
+    alpha: u8,
     /// Link rectangles in PDF space: x0, y0, x1, y1.
     links: Vec<([f32; 4], Target)>,
 }
 
 impl Page {
-    fn set_fill(&mut self, c: Color) {
+    fn set_fill(&mut self, c: Color, alphas: &mut BTreeSet<u8>) {
+        if self.alpha != c.a {
+            set_alpha(&mut self.content, c.a, alphas);
+            self.alpha = c.a;
+        }
         if self.fill != Some(c) {
             let ch = |v: u8| num(f32::from(v) / 255.0);
             let _ = writeln!(self.content, "{} {} {} rg", ch(c.r), ch(c.g), ch(c.b));
@@ -84,6 +92,7 @@ impl<'f> Document<'f> {
             images: Vec::new(),
             pages: Vec::new(),
             outline: Vec::new(),
+            alphas: BTreeSet::new(),
         }
     }
 
@@ -94,6 +103,7 @@ impl<'f> Document<'f> {
             height,
             content: String::new(),
             fill: None,
+            alpha: 255,
             links: Vec::new(),
         });
     }
@@ -104,7 +114,7 @@ impl<'f> Document<'f> {
         let (Some(page), Some(f)) = (self.pages.last_mut(), self.fonts.get_mut(run.font)) else {
             return;
         };
-        page.set_fill(run.color);
+        page.set_fill(run.color, &mut self.alphas);
         let _ = write!(
             page.content,
             "BT /F{} {} Tf {} {} Td [<",
@@ -133,7 +143,7 @@ impl<'f> Document<'f> {
         let Some(page) = self.pages.last_mut() else {
             return;
         };
-        page.set_fill(color);
+        page.set_fill(color, &mut self.alphas);
         let _ = writeln!(
             page.content,
             "{} {} {} {} re f",
@@ -141,6 +151,50 @@ impl<'f> Document<'f> {
             num(page.height - y - h),
             num(w),
             num(h)
+        );
+    }
+
+    /// Strokes a dashed or dotted line through the long axis of the
+    /// rectangle given by its top-left corner, as thick as its short side.
+    pub fn dashed(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, dotted: bool) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        let t = w.min(h);
+        if t <= 0.0 {
+            return;
+        }
+        // Dotted: round dots one thickness wide, inset so the first and last
+        // stay inside. Dashed: butt-capped dashes three thicknesses long.
+        let (inset, cap, pattern) = if dotted {
+            (t / 2.0, 1, format!("[0 {}]", num(2.0 * t)))
+        } else {
+            (0.0, 0, format!("[{0} {0}]", num(3.0 * t)))
+        };
+        let top = page.height - y;
+        let (x0, y0, x1, y1) = if w >= h {
+            let mid = top - h / 2.0;
+            (x + inset, mid, x + w - inset, mid)
+        } else {
+            let mid = x + w / 2.0;
+            (mid, top - inset, mid, top - h + inset)
+        };
+        page.content.push_str("q ");
+        if color.a != page.alpha {
+            set_alpha(&mut page.content, color.a, &mut self.alphas);
+        }
+        let ch = |v: u8| num(f32::from(v) / 255.0);
+        let _ = writeln!(
+            page.content,
+            "{} {} {} RG {} w {cap} J {pattern} 0 d {} {} m {} {} l S Q",
+            ch(color.r),
+            ch(color.g),
+            ch(color.b),
+            num(t),
+            num(x0),
+            num(y0),
+            num(x1),
+            num(y1)
         );
     }
 
@@ -238,9 +292,17 @@ impl<'f> Document<'f> {
         let images: String = (0..self.images.len())
             .map(|i| format!("/Im{i} {} 0 R ", image_base + 2 * i))
             .collect();
+        let states: String = self
+            .alphas
+            .iter()
+            .map(|&a| {
+                let v = num(f32::from(a) / 255.0);
+                format!("/GA{a} << /ca {v} /CA {v} >> ")
+            })
+            .collect();
         w.obj(
             3,
-            &format!("<< /Font << {fonts}>> /XObject << {images}>> >>"),
+            &format!("<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> >>"),
         );
 
         for (i, f) in self.fonts.iter().enumerate() {
@@ -312,6 +374,11 @@ impl<'f> Document<'f> {
 
         w.finish()
     }
+}
+
+fn set_alpha(content: &mut String, a: u8, alphas: &mut BTreeSet<u8>) {
+    let _ = writeln!(content, "/GA{a} gs");
+    alphas.insert(a);
 }
 
 /// Writes the outline root at object `root` and its entries after it (§12.3.3).
@@ -655,6 +722,43 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn alpha_and_dashes() {
+        let fonts = [Font::new(NOTO).unwrap()];
+        let mut doc = Document::new(&fonts);
+        doc.add_page(100.0, 100.0);
+        let half = Color {
+            a: 128,
+            ..Color::BLACK
+        };
+        doc.rect(0.0, 0.0, 10.0, 10.0, half);
+        doc.rect(0.0, 0.0, 10.0, 10.0, half);
+        doc.dashed(10.0, 20.0, 50.0, 2.0, half, false);
+        doc.rect(0.0, 0.0, 10.0, 10.0, Color::BLACK);
+        doc.dashed(10.0, 20.0, 2.0, 50.0, Color::BLACK, true);
+        let page = &doc.pages[0];
+        assert_eq!(
+            page.content.matches("/GA128 gs").count(),
+            1,
+            "{}",
+            page.content
+        );
+        assert!(
+            page.content
+                .contains("0 0 0 RG 2 w 0 J [6 6] 0 d 10 79 m 60 79 l S Q")
+        );
+        assert!(page.content.contains("/GA255 gs\n0 0 0 rg"));
+        // Dots inset by half their width; the q/Q pair keeps the page alpha at 255.
+        assert!(
+            page.content
+                .contains("q 0 0 0 RG 2 w 1 J [0 4] 0 d 11 79 m 11 31 l S Q")
+        );
+        let pdf = String::from_utf8_lossy(&doc.finish()).into_owned();
+        assert!(
+            pdf.contains("/ExtGState << /GA128 << /ca 0.5 /CA 0.5 >> /GA255 << /ca 1 /CA 1 >> >>")
+        );
     }
 
     #[test]

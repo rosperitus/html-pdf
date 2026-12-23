@@ -3,8 +3,8 @@
 use std::rc::Rc;
 
 use crate::css::{
-    self, Break, Color, Combinator, Compound, Decl, Decoration, Display, FontWeight, Length,
-    LineHeight, ListStyle, PageRule, Selector, Sheet, TextAlign, VerticalAlign, WhiteSpace,
+    self, BorderStyle, Break, Color, Combinator, Compound, Decl, Decoration, Display, FontWeight,
+    Length, LineHeight, ListStyle, PageRule, Selector, Sheet, TextAlign, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -26,6 +26,7 @@ pub struct Style {
     pub border_width: [f32; 4],
     /// `None` is `currentColor`.
     pub border_color: [Option<Color>; 4],
+    pub border_style: [BorderStyle; 4],
     pub width: Size,
     pub height: Size,
     /// `box-sizing: border-box`: width and height include padding and border.
@@ -66,6 +67,7 @@ impl Style {
             padding: [Size::Pt(0.0); 4],
             border_width: [0.0; 4],
             border_color: [None; 4],
+            border_style: [BorderStyle::None; 4],
             width: Size::Auto,
             height: Size::Auto,
             border_box: false,
@@ -100,6 +102,7 @@ impl Style {
             padding: [Size::Pt(0.0); 4],
             border_width: [0.0; 4],
             border_color: [None; 4],
+            border_style: [BorderStyle::None; 4],
             width: Size::Auto,
             height: Size::Auto,
             border_box: false,
@@ -288,8 +291,9 @@ fn computed(parent: &Style, decls: &[&Decl], rem: f32) -> Style {
     for decl in decls {
         apply(&mut s, parent, decl, rem);
     }
-    for (width, drawn) in s.border_width.iter_mut().zip(border_drawn(decls)) {
-        if !drawn {
+    s.border_style = border_styles(decls);
+    for (width, style) in s.border_width.iter_mut().zip(s.border_style) {
+        if style == BorderStyle::None {
             *width = 0.0;
         }
     }
@@ -297,8 +301,8 @@ fn computed(parent: &Style, decls: &[&Decl], rem: f32) -> Style {
 }
 
 /// Final border-style per side.
-fn border_drawn(decls: &[&Decl]) -> [bool; 4] {
-    let mut drawn = [false; 4];
+fn border_styles(decls: &[&Decl]) -> [BorderStyle; 4] {
+    let mut drawn = [BorderStyle::None; 4];
     for decl in decls {
         if let Decl::BorderStyle(side, d) = decl
             && let Some(slot) = drawn.get_mut(*side)

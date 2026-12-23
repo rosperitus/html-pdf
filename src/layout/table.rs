@@ -1,7 +1,7 @@
 //! Tables: automatic column widths (CSS 2.1 §17.5.2.2), rows that never
 //! split across pages, and header rows repeated on every page.
 
-use super::{Ctx, Flow, Item, Kind};
+use super::{Ctx, Flow, Item, Kind, border};
 use crate::css::{Display, VerticalAlign};
 use crate::style::{Size, Style};
 
@@ -511,7 +511,8 @@ impl Ctx<'_> {
                     2 => (l.x, top + cell_h - bb, l.w, bb),
                     _ => (l.x, top, bl, cell_h),
                 };
-                self.items.push(Item::Rect { x, y, w, h, color });
+                self.items
+                    .push(border(s.border_style[side], x, y, w, h, color));
             }
             let offset = match s.vertical_align {
                 VerticalAlign::Middle => (cell_h - l.h) / 2.0,

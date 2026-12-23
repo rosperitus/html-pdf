@@ -33,6 +33,7 @@
 
 - Готово: колонтитулы и номера страниц, `@page { @top-left … @bottom-right { content: … counter(page) counter(pages) } }`.
 - Готово: ссылки `<a href>` (внешние и `#id` на блочные элементы) и закладки по `h1`–`h6`.
+- Готово: альфа в цветах (ExtGState), рамки `dashed` и `dotted`.
 
 ## Кандидаты на v2
 
