@@ -8,7 +8,7 @@ mod table;
 use std::collections::HashMap;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, TextAlign, WhiteSpace,
+    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, Side, TextAlign, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -122,14 +122,25 @@ pub fn layout(
         flex_item: None,
         last_box: BoxSlots::default(),
         kerns: KernCache::new(),
+        floats: Vec::new(),
     };
     let mut flow = Flow {
         page_h: page_height,
         ..Flow::default()
     };
     cx.children(0, 0.0, width, &mut flow);
+    // Floats paint over the backgrounds of the blocks they overlap.
+    let mut floating = vec![false; cx.items.len()];
+    for f in &cx.floats {
+        if let Some(slice) = floating.get_mut(f.items.0..f.items.1) {
+            slice.fill(true);
+        }
+    }
+    let (mut items, floated): (Vec<_>, Vec<_>) =
+        cx.items.into_iter().zip(floating).partition(|(_, f)| !*f);
+    items.extend(floated);
     Layout {
-        items: cx.items,
+        items: items.into_iter().map(|(item, _)| item).collect(),
         images: cx.images,
     }
 }
@@ -161,6 +172,7 @@ struct Mark {
     waiting: Vec<usize>,
     lines: usize,
     items: usize,
+    floats: usize,
 }
 
 impl Flow {
@@ -278,6 +290,20 @@ struct Ctx<'a> {
     /// Decoration slots and border-box top and bottom of the last block box.
     last_box: BoxSlots,
     kerns: KernCache,
+    /// Floats placed so far, in document order.
+    floats: Vec<FloatBox>,
+}
+
+/// A placed float: lines beside it are shortened until its bottom.
+#[derive(Clone, Copy)]
+struct FloatBox {
+    left: bool,
+    x0: f32,
+    x1: f32,
+    top: f32,
+    bottom: f32,
+    /// Its items, painted after the in-flow content.
+    items: (usize, usize),
 }
 
 /// Where a block box put its background and border rects, so a flex line
@@ -344,6 +370,7 @@ impl<'a> Ctx<'a> {
             waiting: flow.waiting.clone(),
             lines: flow.line_tops.len(),
             items: self.items.len(),
+            floats: self.floats.len(),
         }
     }
 
@@ -355,6 +382,115 @@ impl<'a> Ctx<'a> {
         flow.waiting.clone_from(&m.waiting);
         flow.line_tops.truncate(m.lines);
         self.items.truncate(m.items);
+        self.floats.truncate(m.floats);
+    }
+
+    /// Left and right edges of the space beside the floats in the content
+    /// box at `x`, `w` wide, over the band `y0..y1`.
+    fn band(floats: &[FloatBox], x: f32, w: f32, y0: f32, y1: f32) -> (f32, f32) {
+        let (mut l, mut r) = (x, x + w);
+        for f in floats {
+            if f.top < y1 - EPS && f.bottom > y0 + EPS && f.x0 < x + w && f.x1 > x {
+                if f.left {
+                    l = l.max(f.x1);
+                } else {
+                    r = r.min(f.x0);
+                }
+            }
+        }
+        (l, r.max(l))
+    }
+
+    /// The lowest bottom of the floats `side` clears.
+    fn clear_y(&self, side: Side) -> f32 {
+        self.floats
+            .iter()
+            .filter(|f| match side {
+                Side::None => false,
+                Side::Left => f.left,
+                Side::Right => !f.left,
+                Side::Both => true,
+            })
+            .map(|f| f.bottom)
+            .fold(f32::NEG_INFINITY, f32::max)
+    }
+
+    /// Places the float `id` in the content box at `x`, `w` wide: as high as
+    /// the content so far allows, beside earlier floats if it fits there.
+    fn float_box(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+        let s = self.style(id);
+        let left = s.float == Side::Left;
+        let fixed = |v: Size| match v {
+            Size::Pt(p) => p,
+            Size::Percent(p) => p * w / 100.0,
+            Size::Auto => 0.0,
+        };
+        let margins = fixed(s.margin[1]) + fixed(s.margin[3]);
+        // Shrink to fit, as wide as a specified width.
+        let mw = match s.width {
+            Size::Percent(p) => {
+                let [_, br, _, bl] = s.border_width;
+                let edges = if s.border_box {
+                    0.0
+                } else {
+                    br + bl + fixed(s.padding[1]) + fixed(s.padding[3])
+                };
+                p * w / 100.0 + edges + margins
+            }
+            _ => self.block_widths(id).1,
+        }
+        .min(w)
+        .max(0.0);
+        let mut y = (flow.y + flow.collapsed()).max(self.clear_y(s.clear));
+        if let Some(f) = self.floats.last() {
+            y = y.max(f.top);
+        }
+        // Only floats reaching below `y` can be beside this one; `y` only grows.
+        let active: Vec<FloatBox> = self
+            .floats
+            .iter()
+            .filter(|f| f.bottom > y + EPS)
+            .copied()
+            .collect();
+        // Below the floats that leave too little room beside them; the step
+        // limit bounds the cost when thousands of floats pile up.
+        for _ in 0..=active.len().min(64) {
+            let (l, r) = Self::band(&active, x, w, y, y + 1.0);
+            if r - l + EPS >= mw {
+                break;
+            }
+            let next = active
+                .iter()
+                .filter(|f| f.top < y + 1.0 && f.bottom > y + EPS && f.x0 < x + w && f.x1 > x)
+                .map(|f| f.bottom)
+                .fold(f32::INFINITY, f32::min);
+            if !next.is_finite() {
+                break;
+            }
+            y = next;
+        }
+        let (l, r) = Self::band(&active, x, w, y, y + 1.0);
+        let fx = if left { l } else { r - mw };
+        let mut sub = Flow {
+            y,
+            page_h: flow.page_h,
+            ..Flow::default()
+        };
+        let start = self.items.len();
+        let outer = self.flex_item.take();
+        self.block(id, fx, mw, &mut sub);
+        self.flex_item = outer;
+        let bottom = sub.y + sub.collapsed().max(0.0);
+        // An image pushed to the next page starts there.
+        let top = self.last_box.top.min(bottom).max(y);
+        self.floats.push(FloatBox {
+            left,
+            x0: fx,
+            x1: fx + mw,
+            top,
+            bottom,
+            items: (start, self.items.len()),
+        });
     }
 
     /// Kerning of a pair in font `font`, in 1/1000 em, cached.
@@ -410,6 +546,7 @@ impl<'a> Ctx<'a> {
         match self.dom.nodes.get(id).map(|n| &n.data) {
             Some(NodeData::Element(_)) => match self.style(id).display {
                 Display::None => false,
+                _ if self.style(id).float != Side::None => true,
                 // ponytail: an inline containing blocks becomes a block; its inline decorations are lost
                 Display::Inline | Display::InlineBlock => self.contains_block(id),
                 _ => true,
@@ -446,7 +583,24 @@ impl<'a> Ctx<'a> {
             .unwrap_or(1)
             .saturating_sub(1);
         for &c in &node.children {
+            let cs = self.style(c);
+            // Text nodes share their parent's style, float included.
+            if cs.float != Side::None && cs.display != Display::None && dom.element(c).is_some() {
+                if !run.is_empty() {
+                    if self.inline(id, &run, x, w, flow) {
+                        keep = None;
+                    }
+                    run.clear();
+                }
+                self.float_box(c, x, w, flow);
+                continue;
+            }
             if self.is_block(c) {
+                let clear = self.clear_y(cs.clear);
+                if clear > flow.y + flow.collapsed() {
+                    flow.resolve();
+                    flow.y = clear;
+                }
                 if self.style(c).display == Display::ListItem {
                     ordinal = number(c, "value").unwrap_or(ordinal.saturating_add(1));
                 }
@@ -928,12 +1082,31 @@ impl<'a> Ctx<'a> {
             Size::Percent(p) => p * w / 100.0,
             Size::Auto => 0.0,
         };
-        let lines = self.break_lines(&pieces, atoms, w, indent);
+        let strut = self.metrics(self.font_for(cs), cs.font_size, cs.line_height);
+        let start = flow.y + flow.collapsed();
+        // Left offset and width of line `i` beside the floats it meets.
+        // ponytail: line i is assumed at start + i * strut height; taller lines or page breaks shift the real bands
+        let floats: Vec<FloatBox> = self
+            .floats
+            .iter()
+            .filter(|f| f.bottom > start + EPS && f.x0 < x + w && f.x1 > x)
+            .copied()
+            .collect();
+        let line_h = strut.0 + strut.1;
+        let line_box = |i: usize| {
+            let first = if i == 0 { indent } else { 0.0 };
+            if floats.is_empty() {
+                return (first, w - first);
+            }
+            let y0 = start + i as f32 * line_h;
+            let (l, r) = Self::band(&floats, x, w, y0, y0 + line_h);
+            (l - x + first, r - l - first)
+        };
+        let lines = self.break_lines(&pieces, atoms, &|i| line_box(i).1);
         if lines.is_empty() {
             return false;
         }
 
-        let strut = self.metrics(self.font_for(cs), cs.font_size, cs.line_height);
         let heights: Vec<(f32, f32)> = lines
             .iter()
             .map(|line| {
@@ -951,7 +1124,6 @@ impl<'a> Ctx<'a> {
                     })
             })
             .collect();
-        let start = flow.y + flow.collapsed();
         let tops = place_lines(
             flow,
             start,
@@ -973,7 +1145,7 @@ impl<'a> Ctx<'a> {
             };
             let baseline = top + above;
             flow.line_tops.push((top, baseline));
-            let avail = if i == 0 { w - indent } else { w };
+            let (left, avail) = line_box(i);
             let free = (avail - line.width).max(0.0);
             let spaces: usize = line
                 .atoms
@@ -989,7 +1161,7 @@ impl<'a> Ctx<'a> {
                 TextAlign::Justify if !line.last && spaces > 0 => (0.0, free / spaces as f32),
                 TextAlign::Justify => (0.0, 0.0),
             };
-            let mut pen = x + if i == 0 { indent } else { 0.0 } + offset;
+            let mut pen = x + left + offset;
             for group in line.atoms.chunk_by(|a, b| a.piece == b.piece) {
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
@@ -1179,7 +1351,13 @@ impl<'a> Ctx<'a> {
         atoms
     }
 
-    fn break_lines(&self, pieces: &[Piece], atoms: Vec<Atom>, w: f32, indent: f32) -> Vec<Line> {
+    /// Breaks atoms into lines; `room(i)` is the width available to line `i`.
+    fn break_lines(
+        &self,
+        pieces: &[Piece],
+        atoms: Vec<Atom>,
+        room: &dyn Fn(usize) -> f32,
+    ) -> Vec<Line> {
         let ws = |a: &Atom| {
             pieces
                 .get(a.piece)
@@ -1210,7 +1388,7 @@ impl<'a> Ctx<'a> {
             lines.push(Line { atoms, width, last });
         };
         // EPS: content measured to exactly the line width must still fit.
-        let avail = |lines: &Vec<Line>| if lines.is_empty() { w - indent } else { w } + EPS;
+        let avail = |lines: &Vec<Line>| room(lines.len()) + EPS;
 
         for atom in atoms {
             match atom.kind {
@@ -1245,7 +1423,8 @@ impl<'a> Ctx<'a> {
                     {
                         // A word wider than the line: break it between characters.
                         let mut part = atom;
-                        for piece in self.split_word(pieces, atom, avail(&lines), w + EPS) {
+                        let rest = room(lines.len() + 1) + EPS;
+                        for piece in self.split_word(pieces, atom, avail(&lines), rest) {
                             if part.start != piece.start {
                                 finish(&mut lines, std::mem::take(&mut cur), false);
                             }
@@ -1612,6 +1791,27 @@ mod tests {
             None
         });
         assert_eq!(texts(&l).len(), 1);
+    }
+
+    #[test]
+    fn floats_paint_over_block_backgrounds() {
+        let l = lay(
+            r#"<div style="float: right; width: 50pt; height: 30pt; background: red"></div>
+            <p style="background: blue; margin: 0">text</p>"#,
+            200.0,
+        );
+        let colors: Vec<(u8, f32, f32)> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { x, w, color, .. } => Some((color.r, *x, *w)),
+                _ => None,
+            })
+            .collect();
+        // The paragraph spans the body (8px margins) under the float, which comes last.
+        assert_eq!(colors, [(0, 6.0, 188.0), (255, 144.0, 50.0)]);
+        // Its text is beside the float, not under it.
+        assert!(texts(&l).iter().all(|&(x, _, _)| x < 144.0));
     }
 
     #[test]

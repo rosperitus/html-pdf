@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<meta name="description" content="lines beside a left float start after it and return to the margin below it; a right float sits at the right edge; a second left float stacks beside the first; clear moves below all floats">
+<meta name="pages" content="1">
+<meta name="x" content="Beside 100">
+<meta name="x" content="Two 100">
+<meta name="x" content="Below 0">
+<meta name="x" content="Fr 200">
+<meta name="x" content="Second 0">
+<meta name="x" content="Third 150">
+<meta name="x" content="Cleared 0">
+<meta name="row" content="Beside Fr">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+p { margin: 0 }
+.l { float: left; width: 100pt; height: 40pt }
+.r { float: right; width: 60pt }
+.s { float: left; width: 50pt; height: 20pt }
+</style>
+<div class="l"></div>
+<div class="r">Fr</div>
+<p>Beside</p>
+<p>Two</p>
+<p>Below</p>
+<div class="l"><p>Second</p></div>
+<div class="s"></div>
+<p>Third</p>
+<p style="clear: both">Cleared</p>

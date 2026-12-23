@@ -100,6 +100,9 @@ p:empty { display: none }
 
 /* min-width / max-width */
 .capped { max-width: 260pt; margin: 6pt auto; background: #eef4ff; padding: 6pt; text-align: center }
+.float-pic { float: left; width: 70pt; height: 52pt; margin: 2pt 10pt 4pt 0; background: #1a4d8f }
+.float-note { float: right; width: 120pt; margin: 0 0 6pt 10pt; padding: 6pt; background: #fff6dc;
+  border: 1px solid #e0a800; font-size: 9pt }
 .tall { min-height: 50pt; background: #f1f3f6; border: 1px solid #999; padding: 4pt; break-inside: avoid }
 </style>
 </head>
@@ -402,6 +405,17 @@ fn main() {
 </table>
 <div class="capped">max-width: 260pt и margin: auto — блок по центру</div>
 <div class="tall">min-height: 50pt — блок выше своего текста</div>
+
+<h2>14. Обтекание</h2>
+<div class="float-pic"></div>
+<div class="float-note"><b>float: right</b> — заметка на полях шириной 120pt.</div>
+<p style="text-align: justify">Слева блок с <code>float: left</code>, справа заметка с
+<code>float: right</code>. Строки абзаца обходят оба плавающих блока и возвращаются к полю,
+когда блоки кончаются. Так верстают картинки в тексте, врезки и заметки на полях: всё, что
+в браузере делают через <code>float</code>, без flexbox и таблиц. Этот абзац намеренно
+длинный, чтобы было видно, как строки сначала сужаются с двух сторон, потом только с
+одной, а потом идут во всю ширину колонки, как в обычной вёрстке газеты или книги.</p>
+<p style="clear: both">clear: both — этот абзац начинается под всеми плавающими блоками.</p>
 
 </article>
 </main>

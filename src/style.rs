@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::css::{
     self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
     Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Justify, Length,
-    LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet, TextAlign, Track, TrackSize,
+    LineHeight, ListStyle, PageRule, Pseudo, Selector, Sheet, Side, TextAlign, Track, TrackSize,
     VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
@@ -31,6 +31,8 @@ pub struct Style {
     pub border_style: [BorderStyle; 4],
     pub width: Size,
     pub height: Size,
+    pub float: Side,
+    pub clear: Side,
     /// `Auto` for min sizes is `auto` (zero in block flow, the content
     /// minimum for flex items); for max sizes it is `none`.
     pub min_width: Size,
@@ -118,6 +120,8 @@ impl Style {
             border_style: [BorderStyle::None; 4],
             width: Size::Auto,
             height: Size::Auto,
+            float: Side::None,
+            clear: Side::None,
             min_width: Size::Auto,
             max_width: Size::Auto,
             min_height: Size::Auto,
@@ -158,6 +162,8 @@ impl Style {
             border_style: [BorderStyle::None; 4],
             width: Size::Auto,
             height: Size::Auto,
+            float: Side::None,
+            clear: Side::None,
             min_width: Size::Auto,
             max_width: Size::Auto,
             min_height: Size::Auto,
@@ -533,6 +539,8 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         }
         Decl::Width(l) => s.width = size(*l),
         Decl::Height(l) => s.height = size(*l),
+        Decl::Float(f) => s.float = *f,
+        Decl::Clear(c) => s.clear = *c,
         Decl::MinWidth(l) => s.min_width = size(*l),
         Decl::MaxWidth(l) => s.max_width = size(*l),
         Decl::MinHeight(l) => s.min_height = size(*l),

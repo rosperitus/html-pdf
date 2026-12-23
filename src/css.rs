@@ -165,6 +165,16 @@ pub enum BorderStyle {
     Dotted,
 }
 
+/// `float`, and the sides `clear` clears.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Side {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Display {
     Inline,
@@ -262,6 +272,9 @@ pub enum Decl {
     BorderColor(usize, Option<Color>),
     Width(Length),
     Height(Length),
+    /// `Both` never appears for `float`.
+    Float(Side),
+    Clear(Side),
     /// Min and max width and height; `Auto` is `auto` or `none`.
     MinWidth(Length),
     MaxWidth(Length),
@@ -986,6 +999,20 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             Some((0..4).flat_map(|i| border_decls(i, w, s, c)).collect())
         }
         "display" => one(Decl::Display(display(value)?)),
+        "float" | "clear" => {
+            let side = match value {
+                "none" => Side::None,
+                "left" | "inline-start" => Side::Left,
+                "right" | "inline-end" => Side::Right,
+                "both" if name == "clear" => Side::Both,
+                _ => return None,
+            };
+            one(if name == "float" {
+                Decl::Float(side)
+            } else {
+                Decl::Clear(side)
+            })
+        }
         "width" => one(Decl::Width(non_negative(value)?)),
         "height" => one(Decl::Height(non_negative(value)?)),
         "min-width" => one(Decl::MinWidth(non_negative(value)?)),
