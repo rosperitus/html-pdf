@@ -270,8 +270,23 @@ the first page is a right page. Their margin boxes replace the plain rule's box 
 position (`content: none` hides it), and their `margin-left` and `margin-right` move the page
 area, for mirrored margins. `@page :first` may also set its own top and bottom margins, for a
 title page that starts lower; a first page area taller than the others keeps their height. The
-width of the page area comes from the plain `@page`, and only `:first` changes vertical margins;
-named pages and `:blank` are ignored.
+width of the page area comes from the plain `@page` (or the named one, below), and only `:first`
+changes vertical margins; `:blank` is ignored.
+
+Named pages put part of a document on pages of another size, such as a landscape table in a
+portrait report:
+
+```css
+@page wide { size: A4 landscape; margin: 1cm; @top-center { content: "Appendix" } }
+.appendix { page: wide }
+```
+
+A named rule overrides the plain one's size, margins and margin boxes; `:first`, `:left` and
+`:right` still apply over it. A change of page starts a new page. Content between changes is
+laid out on its own, so a box that holds content for several pages, like a wrapper `div`,
+repeats its margins, borders and padding on each run. Page numbers run through the whole
+document. Page names ignore case, `@page name:first` is ignored, and after 1000 changes the
+rest of the document stays on the last page kind.
 
 `break-before`, `break-after` and `break-inside` (and the older `page-break-*`) take `page`
 (`always`, `left` and `right` act as `page`) and `avoid`. Forced breaks work on blocks, table

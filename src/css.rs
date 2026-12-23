@@ -21,7 +21,7 @@ pub struct Rule {
 }
 
 /// Declarations from plain `@page` rules; later rules override earlier ones.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct PageRule {
     /// Width and height in points.
     pub size: Option<(f32, f32)>,
@@ -31,6 +31,8 @@ pub struct PageRule {
     /// `@page :first`, `:left` and `:right` rules, over this one on the
     /// pages they select; their sizes are ignored.
     pub selected: Vec<(PageSide, PageRule)>,
+    /// `@page name` rules, for elements with `page: name`, lowercased.
+    pub named: Vec<(String, PageRule)>,
 }
 
 /// Pages an `@page` pseudo-class selects; the first page is a right page.
@@ -42,6 +44,28 @@ pub enum PageSide {
 }
 
 impl PageRule {
+    /// The rule for pages named `name`: this one with the `@page name`
+    /// rules over it. Their own `:first`, `:left` and `:right` stay.
+    /// ponytail: `@page name:first` is ignored, and `:first`, `:left` and
+    /// `:right` override a named rule, though CSS ranks the name higher
+    pub fn named(&self, name: Option<&str>) -> PageRule {
+        let mut out = PageRule {
+            named: Vec::new(),
+            ..self.clone()
+        };
+        for (_, rule) in self.named.iter().filter(|(n, _)| Some(n.as_str()) == name) {
+            out.size = rule.size.or(out.size);
+            for (slot, m) in out.margin.iter_mut().zip(rule.margin) {
+                *slot = m.or(*slot);
+            }
+            for b in &rule.boxes {
+                out.boxes.retain(|o| o.at != b.at);
+                out.boxes.push(b.clone());
+            }
+        }
+        out
+    }
+
     /// The rules that apply to page `index` (from 0), weakest first.
     pub fn layers(&self, index: usize) -> impl Iterator<Item = &PageRule> {
         let side = if index.is_multiple_of(2) {
@@ -71,7 +95,7 @@ pub const MARGIN_BOXES: [&str; 6] = [
     "bottom-right",
 ];
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarginBox {
     /// Index into [`MARGIN_BOXES`].
     pub at: usize,
@@ -432,6 +456,8 @@ pub enum Decl {
     /// `display: flow-root` or an `overflow` other than `visible`: the box
     /// starts a block formatting context. Index 0 is display, 1 overflow.
     NewContext(usize, bool),
+    /// `page`: the named page the element goes on; `None` is `auto`.
+    Page(Option<Rc<str>>),
     /// `text-overflow`: `ellipsis` (true) or `clip`.
     TextOverflow(bool),
     /// `opacity`, from 0 to 1.
@@ -626,7 +652,13 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
                     parse_rules(body, sheet, depth + 1)
                 }
                 "page" if cond.trim().is_empty() => parse_page(body, &mut sheet.page),
-                // ponytail: named pages and :blank are ignored
+                // ponytail: :blank is ignored
+                "page" if cond.trim().chars().all(is_ident) => {
+                    let mut rule = PageRule::default();
+                    parse_page(body, &mut rule);
+                    let name = cond.trim().to_ascii_lowercase();
+                    sheet.page.named.push((name, rule));
+                }
                 "page" => {
                     let side = match cond.trim().to_ascii_lowercase().as_str() {
                         ":first" => Some(PageSide::First),
@@ -1399,6 +1431,11 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             })
         }
         // ponytail: a string value draws the plain ellipsis
+        "page" => match value {
+            "auto" => one(Decl::Page(None)),
+            v if !v.is_empty() && v.chars().all(is_ident) => one(Decl::Page(Some(v.into()))),
+            _ => None,
+        },
         "text-overflow" => match value {
             "clip" => one(Decl::TextOverflow(false)),
             "ellipsis" => one(Decl::TextOverflow(true)),

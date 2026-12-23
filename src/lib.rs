@@ -27,6 +27,8 @@ pub use error::{Error, Result};
 pub struct ReadmeDoctests;
 pub use font::Font;
 
+use std::rc::Rc;
+
 use css::Length;
 use layout::Item;
 
@@ -262,16 +264,24 @@ fn link_target(
 
 /// A document laid out and cut into pages, before it becomes PDF.
 struct Paged {
-    /// Items of each page in points from the page's top-left corner.
-    pages: Vec<Vec<Item>>,
+    pages: Vec<Page>,
     images: Vec<image::Image>,
     styled: style::Styled,
-    size: (f32, f32),
-    /// Top, right, bottom, left.
-    margin: [f32; 4],
-    /// Top and bottom margins of the first page.
-    first_margin: (f32, f32),
+    /// The `@page` rule of each named page in use, indexed by [`Page::rule`].
+    rules: Vec<css::PageRule>,
 }
+
+struct Page {
+    /// Items in points from the page's top-left corner.
+    items: Vec<Item>,
+    size: (f32, f32),
+    /// Top, right, bottom, left, as `:first`, `:left` and `:right` leave them.
+    margin: [f32; 4],
+    rule: usize,
+}
+
+/// Most runs of differently named pages laid out apart; later ones join the last.
+const MAX_RUNS: usize = 1000;
 
 fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     if opts.fonts.is_empty() {
@@ -282,20 +292,203 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     let resolve: layout::Resolve = opts.resources.as_deref().unwrap_or(&none);
     let mut styled = style::cascade(&dom, resolve);
     style::insert_pseudos(&mut dom, &mut styled);
-    let (pw, ph) = styled.page.size.unwrap_or(opts.page_size);
+
+    // Each run of content on one named page is laid out on its own, with
+    // the rest of the document left out: a change of page is a page break.
+    let Runs {
+        names: runs,
+        of_run,
+        mixed,
+    } = page_runs(&dom, &styled.styles);
+    let mut names: Vec<Option<Rc<str>>> = Vec::new();
+    let mut rules = Vec::new();
+    let mut pages: Vec<Page> = Vec::new();
+    let mut images = Vec::new();
+    let kept: Vec<(usize, Vec<usize>)> = mixed
+        .iter()
+        .filter_map(|&m| Some((m, dom.nodes.get(m)?.children.clone())))
+        .collect();
+    for (k, name) in runs.iter().enumerate() {
+        if runs.len() > 1 {
+            for (m, children) in &kept {
+                if let Some(node) = dom.nodes.get_mut(*m) {
+                    node.children = children
+                        .iter()
+                        .copied()
+                        .filter(|&c| of_run.get(c).is_none_or(|r| r.is_none_or(|r| r == k)))
+                        .collect();
+                }
+            }
+        }
+        let rule = match names.iter().position(|n| n == name) {
+            Some(i) => i,
+            None => {
+                names.push(name.clone());
+                rules.push(styled.page.named(name.as_deref()));
+                rules.len() - 1
+            }
+        };
+        let Some(page_rule) = rules.get(rule) else {
+            continue;
+        };
+        let (run, run_images) = paginate_run(
+            &dom,
+            &styled.styles,
+            opts,
+            resolve,
+            (page_rule, rule),
+            pages.len(),
+        )?;
+        // A run that draws nothing makes no page of its own.
+        if runs.len() > 1 && run.iter().all(|p| p.items.is_empty()) {
+            continue;
+        }
+        let base = images.len();
+        images.extend(run_images);
+        for mut page in run {
+            for item in &mut page.items {
+                if let Item::Image { image, .. } = item {
+                    *image += base;
+                }
+            }
+            if pages.len() >= MAX_PAGES {
+                return Err(Error::TooManyPages);
+            }
+            pages.push(page);
+        }
+    }
+    for (m, children) in kept {
+        if let Some(node) = dom.nodes.get_mut(m) {
+            node.children = children;
+        }
+    }
+    if pages.is_empty() {
+        let rule = styled.page.named(None);
+        let (pw, ph) = rule.size.unwrap_or(opts.page_size);
+        pages.push(Page {
+            items: Vec::new(),
+            size: (pw, ph),
+            margin: opts.margin,
+            rule: rules.len(),
+        });
+        rules.push(rule);
+    }
+    Ok(Paged {
+        pages,
+        images,
+        styled,
+        rules,
+    })
+}
+
+/// Which named page each part of the document goes on.
+struct Runs {
+    /// Page name of each run, in order.
+    names: Vec<Option<Rc<str>>>,
+    /// Run of each node whose subtree is on one page; `None` for nodes on
+    /// every run's pages.
+    of_run: Vec<Option<usize>>,
+    /// Nodes whose children go on several runs; every run keeps them.
+    /// ponytail: such a box is laid out again in each run, its margins,
+    /// borders and padding repeated
+    mixed: Vec<usize>,
+}
+
+fn page_runs(dom: &html::Dom, styles: &[style::Style]) -> Runs {
+    #[derive(Clone, PartialEq)]
+    enum On {
+        /// Draws nothing, or nothing that needs a page.
+        Any,
+        One(Option<Rc<str>>),
+        Several,
+    }
+    let n = dom.nodes.len();
+    let mut on = vec![On::Any; n];
+    // Children follow their parents in the arena.
+    for id in (0..n).rev() {
+        let (Some(node), Some(s)) = (dom.nodes.get(id), styles.get(id)) else {
+            continue;
+        };
+        let own = match &node.data {
+            html::NodeData::Element(_) if s.display == css::Display::None => continue,
+            html::NodeData::Element(_) => On::One(s.page.clone()),
+            html::NodeData::Text(t) if !t.trim().is_empty() => On::One(s.page.clone()),
+            _ => On::Any,
+        };
+        let mut all = own;
+        for c in &node.children {
+            all = match (all, on.get(*c).cloned().unwrap_or(On::Any)) {
+                (a, On::Any) => a,
+                (On::Any, b) => b,
+                (On::One(a), On::One(b)) if a == b => On::One(a),
+                _ => On::Several,
+            };
+        }
+        if let Some(slot) = on.get_mut(id) {
+            *slot = all;
+        }
+    }
+    let mut names = Vec::new();
+    let mut of_run = vec![None; n];
+    let mut mixed = Vec::new();
+    let mut stack = vec![0];
+    while let Some(id) = stack.pop() {
+        match on.get(id) {
+            Some(On::Several) => {
+                mixed.push(id);
+                if let Some(node) = dom.nodes.get(id) {
+                    stack.extend(node.children.iter().rev());
+                }
+            }
+            Some(On::One(name)) => {
+                if names.last() != Some(name) && names.len() < MAX_RUNS {
+                    names.push(name.clone());
+                }
+                if let Some(slot) = of_run.get_mut(id) {
+                    *slot = Some(names.len().saturating_sub(1));
+                }
+            }
+            _ => {}
+        }
+    }
+    if names.is_empty() {
+        names.push(None);
+    }
+    Runs {
+        names,
+        of_run,
+        mixed,
+    }
+}
+
+/// Lays out `dom` on pages of `rule` (number `index` in [`Paged::rules`]),
+/// the first of them page `first` of the document.
+fn paginate_run(
+    dom: &html::Dom,
+    styles: &[style::Style],
+    opts: &Options,
+    resolve: layout::Resolve,
+    (rule, index): (&css::PageRule, usize),
+    first: usize,
+) -> Result<(Vec<Page>, Vec<image::Image>)> {
+    let (pw, ph) = rule.size.unwrap_or(opts.page_size);
     let [mt, mr, mb, ml] = std::array::from_fn(|i| {
         let along = if i % 2 == 0 { ph } else { pw };
-        page_margin(styled.page.margin[i], along).unwrap_or(opts.margin[i])
+        page_margin(rule.margin[i], along).unwrap_or(opts.margin[i])
     });
     let page_h = (ph - mt - mb).max(1.0);
     // A first page with its own, larger top or bottom margin has a shorter
     // page area: its content starts that much further down the first page.
     // ponytail: a first page taller than the others leaves the extra room unused
-    let (mt0, mb0) = first_margins(&styled.page, (mt, mb), ph);
+    let (mt0, mb0) = if first == 0 {
+        first_margins(rule, (mt, mb), ph)
+    } else {
+        (mt, mb)
+    };
     let first_top = (page_h - (ph - mt0 - mb0)).clamp(0.0, page_h * 0.9);
     let lay = layout::layout_from(
-        &dom,
-        &styled.styles,
+        dom,
+        styles,
         &opts.fonts,
         (pw - ml - mr).max(0.0),
         page_h,
@@ -437,21 +630,28 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     // `@page :left` / `:right` / `:first` left margins move the page area.
     // ponytail: its width stays the one the plain @page margins give
     for (p, items) in pages.iter_mut().enumerate() {
-        let dx = side_margins(&styled.page, p, (ml, mr), pw).0 - ml;
+        let dx = side_margins(rule, first + p, (ml, mr), pw).0 - ml;
         if dx != 0.0 {
             for item in items.iter_mut() {
                 item.shift(dx, 0.0);
             }
         }
     }
-    Ok(Paged {
-        pages,
-        images: lay.images,
-        styled,
-        size: (pw, ph),
-        margin: [mt, mr, mb, ml],
-        first_margin: (mt0, mb0),
-    })
+    let pages = pages
+        .into_iter()
+        .enumerate()
+        .map(|(p, items)| {
+            let (l, r) = side_margins(rule, first + p, (ml, mr), pw);
+            let (t, b) = if p == 0 { (mt0, mb0) } else { (mt, mb) };
+            Page {
+                items,
+                size: (pw, ph),
+                margin: [t, r, b, l],
+                rule: index,
+            }
+        })
+        .collect();
+    Ok((pages, lay.images))
 }
 
 pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
@@ -459,14 +659,12 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         pages,
         images,
         styled,
-        size: (pw, ph),
-        margin: [mt, mr, mb, ml],
-        first_margin,
+        rules,
     } = paginate(html, opts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
-    for (p, items) in pages.iter().enumerate() {
-        for item in items {
+    for (p, page) in pages.iter().enumerate() {
+        for item in &page.items {
             if let Item::Anchor { y, id } = item {
                 anchors.entry(id.as_str()).or_insert((p, *y));
             }
@@ -488,8 +686,9 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         .cloned()
         .unwrap_or_else(style::Style::initial);
     // Every margin box of every @page rule, styled once.
-    let rules = std::iter::once(&styled.page).chain(styled.page.selected.iter().map(|(_, r)| r));
     let boxes: Vec<_> = rules
+        .iter()
+        .flat_map(|r| std::iter::once(r).chain(r.selected.iter().map(|(_, r)| r)))
         .flat_map(|r| r.boxes.iter())
         .map(|b| {
             let s = style::margin_box(&root, &b.decls);
@@ -498,10 +697,14 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         })
         .collect();
     let count = pages.len();
-    for (index, items) in pages.iter().enumerate() {
+    for (index, page) in pages.iter().enumerate() {
+        let (pw, ph) = page.size;
+        let [mt, mr, mb, ml] = page.margin;
         doc.add_page(pw, ph);
-        let (ml, mr) = side_margins(&styled.page, index, (ml, mr), pw);
-        let shown = page_boxes(&styled.page, index);
+        let shown = rules
+            .get(page.rule)
+            .map(|r| page_boxes(r, index))
+            .unwrap_or_default();
         let page_boxes = boxes
             .iter()
             .filter(|(b, _, _)| shown.iter().flatten().any(|s| std::ptr::eq(*s, *b)));
@@ -522,7 +725,6 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             };
             // Centered vertically in the top or bottom margin.
             let (asc, desc, _) = f.vmetrics();
-            let (mt, mb) = if index == 0 { first_margin } else { (mt, mb) };
             let center = if b.at < 3 { mt / 2.0 } else { ph - mb / 2.0 };
             let baseline = center + (asc - desc) * s.font_size / 2000.0;
             let run = pdf::Text {
@@ -535,7 +737,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             };
             doc.text(x, baseline, &run);
         }
-        for item in items {
+        for item in &page.items {
             match item {
                 Item::Rect { x, y, w, h, color } => doc.rect(*x, *y, *w, *h, *color),
                 Item::Round {
@@ -654,14 +856,14 @@ mod tests {
             let meta = |key: &str| metas.iter().find(|m| m.0 == key).map(|m| m.1);
             assert!(meta("description").is_some(), "{name}: no description");
             let paged = paginate(&src, &opts).unwrap();
-            let left = paged.margin[3];
-            let pages = paged.pages;
+            let lefts: Vec<f32> = paged.pages.iter().map(|p| p.margin[3]).collect();
+            let pages: Vec<Vec<Item>> = paged.pages.into_iter().map(|p| p.items).collect();
             // Page and position of the first run starting with `word`.
             let find = |word: &str| {
                 pages.iter().enumerate().find_map(|(p, items)| {
                     items.iter().find_map(|i| match i {
                         Item::Text { x, y, text, .. } if text.trim_start().starts_with(word) => {
-                            Some((p, x - left, *y))
+                            Some((p, x - lefts[p], *y))
                         }
                         _ => None,
                     })
@@ -720,7 +922,7 @@ mod tests {
         assert!(paged.pages.len() > 2);
         for (i, page) in paged.pages.iter().enumerate() {
             let mut depth = 0i32;
-            for item in page {
+            for item in &page.items {
                 match item {
                     Item::Clip { .. } => depth += 1,
                     Item::Unclip => depth -= 1,
@@ -732,6 +934,7 @@ mod tests {
         }
         // Inner pages open both clips, square where the page cuts them.
         let clips: Vec<[f32; 4]> = paged.pages[1]
+            .items
             .iter()
             .filter_map(|i| match i {
                 Item::Clip { radii, .. } => Some(*radii),
@@ -739,7 +942,7 @@ mod tests {
             })
             .collect();
         assert_eq!(clips, [[0.0; 4], [0.0; 4]]);
-        let first = paged.pages[0].iter().find_map(|i| match i {
+        let first = paged.pages[0].items.iter().find_map(|i| match i {
             Item::Clip { radii, .. } => Some(*radii),
             _ => None,
         });
@@ -754,9 +957,11 @@ mod tests {
             body { margin: 0; line-height: 20pt } p { margin: 0 }
             .fix { position: fixed; top: 0 }</style><p>a</p><p>b</p><p>c</p><div class=fix>f</div>";
         let paged = paginate(src, &opts).unwrap();
-        assert_eq!(paged.first_margin, (50.0, 20.0));
+        let [top, _, bottom, _] = paged.pages[0].margin;
+        assert_eq!((top, bottom), (50.0, 20.0));
         let tops = |p: usize| -> Vec<(String, f32)> {
             paged.pages[p]
+                .items
                 .iter()
                 .filter_map(|i| match i {
                     Item::Text { text, y, .. } => Some((text.clone(), *y)),
@@ -779,6 +984,49 @@ mod tests {
                 .iter()
                 .any(|t| t.0 == "b" && t.1 > 10.0 && t.1 < 30.0)
         );
+    }
+
+    #[test]
+    fn named_pages() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let jpeg = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0, 11, 8, 0, 20, 0, 40, 3, 1, 0x11, 0,
+        ];
+        opts.resources = Some(Box::new(move |src: &str| {
+            (src != "x").then(|| jpeg.clone())
+        }));
+        let src = "<style>@page { size: 200pt 300pt; margin: 10pt; @top-left { content: 'base' } }
+             @page Wide { size: 300pt 200pt; margin-left: 30pt; @top-left { content: 'wide' } }
+             body { margin: 0 } .w { page: wide }</style>\
+             <p>a<img src=a.jpg></p><div class=w>b<img src=b.jpg></div><p>c</p>";
+        let paged = paginate(src, &opts).unwrap();
+        let sizes: Vec<_> = paged.pages.iter().map(|p| (p.size, p.margin[3])).collect();
+        assert_eq!(
+            sizes,
+            [
+                ((200.0, 300.0), 10.0),
+                ((300.0, 200.0), 30.0),
+                ((200.0, 300.0), 10.0)
+            ]
+        );
+        // Each run's images keep pointing at their own.
+        let used: Vec<usize> = paged
+            .pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter_map(|i| match i {
+                Item::Image { image, .. } => Some(*image),
+                _ => None,
+            })
+            .collect();
+        assert_eq!((used, paged.images.len()), (vec![0, 1], 2));
+        let wide = &paged.rules[paged.pages[1].rule];
+        assert_eq!(
+            page_boxes(wide, 1)[0].map(|b| b.content.clone()),
+            Some(vec![css::Content::Text("wide".into())])
+        );
+        assert!(render(src, &opts).is_ok());
     }
 
     #[test]

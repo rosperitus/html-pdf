@@ -77,6 +77,8 @@ pub struct Style {
     pub hyphens: Hyphens,
     /// `content` of a `::before`/`::after` box; `None` generates none.
     pub content: Option<Rc<[Content]>>,
+    /// Named page from `page`, inherited as `auto` resolves it.
+    pub page: Option<Rc<str>>,
     /// `counter-reset`, `counter-set` and `counter-increment`, in that order.
     pub counters: Option<Rc<[CounterList; 3]>>,
     /// Custom properties, inherited, with their own `var()`s resolved.
@@ -177,6 +179,7 @@ impl Style {
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
             content: None,
+            page: None,
             counters: None,
             vars: None,
             break_before: Break::Auto,
@@ -996,6 +999,11 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Content(c) => s.content = c.clone(),
         Decl::Opacity(v) => s.opacity = *v,
         Decl::TextOverflow(e) => s.text_overflow_ellipsis = *e,
+        Decl::Page(name) => {
+            if name.is_some() {
+                s.page = name.clone();
+            }
+        }
         Decl::Outline(part) => match *part {
             OutlinePart::Width(l) => s.outline.0 = abs(l, em, rem),
             OutlinePart::Style(st) => s.outline.1 = st,
