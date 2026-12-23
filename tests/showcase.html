@@ -64,6 +64,43 @@ table.data { width: 100%; border-collapse: collapse; margin: 6pt 0 }
 table.separate { border: 1px solid #999; border-spacing: 4pt; margin: 6pt 0 }
 .separate td { border: 1px solid #1a4d8f; padding: 4pt; background: #eef4ff }
 .valign td { height: 36pt; border: 1px solid #999; padding: 2pt 6pt }
+
+/* Селекторы уровня 3 */
+.stripes li:nth-child(odd) { background: #eef4ff }
+.stripes li:first-child, .stripes li:last-child { font-weight: bold }
+.stripes li:not(.skip):nth-of-type(3n) { color: #b8006b }
+a[href^="https"] { color: #0a7d32 }
+input[type=checkbox] + label { color: #1a4d8f }
+.sib h4 ~ p { color: #7a3fb0 }
+p:empty { display: none }
+
+/* Рамки и прозрачность */
+.dashed { border: 2pt dashed #1a4d8f; padding: 6pt; margin: 6pt 0 }
+.dotted { border: 2pt dotted #b8006b; padding: 6pt; margin: 6pt 0 }
+.stage { background: #1a4d8f; padding: 8pt; color: white }
+.glass { background: rgba(255, 255, 255, 0.35); padding: 6pt; margin: 4pt 0 }
+.faded { color: rgba(255, 255, 255, 0.55) }
+
+/* Flexbox и grid */
+.row { display: flex; gap: 6pt; margin: 6pt 0 }
+.row > div { background: #eef4ff; border: 1px solid #1a4d8f; padding: 4pt 6pt }
+.grow { flex: 1 }
+.between { justify-content: space-between }
+.cards { display: flex; flex-wrap: wrap; gap: 6pt; margin: 6pt 0 }
+.cards > div { flex: 1 1 110pt; background: #e9f7ee; border: 1px solid #0a7d32; padding: 6pt }
+.stack { display: flex; flex-direction: column; align-items: center; gap: 4pt; margin: 6pt 0;
+  border: 1px dashed #999; padding: 6pt }
+.stack > div { background: #fff6dc; border: 1px solid #e0a800; padding: 2pt 8pt }
+.stack > .wide { align-self: stretch; text-align: center }
+.grid3 { display: grid; grid-template-columns: 80pt 1fr 2fr; gap: 6pt; margin: 6pt 0 }
+.grid3 > div { background: #fbe9f3; border: 1px solid #b8006b; padding: 4pt }
+.grid3 > .span { grid-column: span 2 }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(90pt, 1fr)); gap: 4pt }
+.tiles > div { background: #f1f3f6; padding: 4pt; text-align: center }
+
+/* min-width / max-width */
+.capped { max-width: 260pt; margin: 6pt auto; background: #eef4ff; padding: 6pt; text-align: center }
+.tall { min-height: 50pt; background: #f1f3f6; border: 1px solid #999; padding: 4pt; break-inside: avoid }
 </style>
 </head>
 <body>
@@ -73,6 +110,10 @@ table.separate { border: 1px solid #999; border-spacing: 4pt; margin: 6pt 0 }
   <p class="lead">Эта страница проверяет каждую поддерживаемую возможность библиотеки: теги,
   селекторы, свойства CSS, таблицы, списки, картинки и разбиение на страницы.
   Колонтитулы сверху и нумерация снизу заданы через <code>@page</code>.</p>
+  <p>Содержание: <a href="#links">ссылки</a> · <a href="#selectors3">селекторы</a> ·
+  <a href="#borders">рамки и прозрачность</a> · <a href="#flex">flexbox и grid</a> ·
+  <a href="#fonts">шрифты</a> · <a href="#legacy">старые атрибуты</a>.
+  Заголовки h1–h6 становятся закладками PDF.</p>
 </header>
 
 <main>
@@ -303,6 +344,64 @@ fn main() {
 <h3>Новая страница</h3>
 <p>Этот раздел начался с новой страницы благодаря page-break-after у предыдущего абзаца.
 Раздел «4. Списки» начался с новой страницы через break-before: page.</p>
+
+<h2 id="links" class="new-page">8. Ссылки и закладки</h2>
+<p>Внешняя ссылка: <a href="https://www.w3.org/TR/css-page-3/">CSS Paged Media</a>
+(кликабельна в PDF-просмотрщике). Внутренняя: <a href="#flex">перейти к разделу 11</a>.
+Ссылка на несуществующий якорь <a href="#nowhere">не создаётся</a>, как и
+<a href="javascript:alert(1)">javascript:</a>. Каждый заголовок попадает в оглавление
+(панель закладок) с правильной вложенностью.</p>
+
+<h2 id="selectors3">9. Селекторы</h2>
+<ul class="stripes">
+  <li>:first-child — жирный</li><li>:nth-child(odd) — фон</li><li>:nth-of-type(3n) — цвет</li>
+  <li>четвёртый</li><li class="skip">:not(.skip) исключает этот</li><li>шестой</li>
+  <li>:last-child — жирный</li>
+</ul>
+<p>Атрибуты: <a href="https://example.com">a[href^="https"]</a> зелёная.
+<input type="checkbox"><label>input[type=checkbox] + label</label> — соседний элемент.</p>
+<div class="sib"><p>До заголовка: обычный цвет.</p><h4>h4 ~ p</h4><p>После h4: фиолетовый.</p>
+<p></p><p>Пустой абзац выше скрыт через :empty.</p></div>
+
+<h2 id="borders">10. Рамки и прозрачность</h2>
+<div class="dashed">border-style: dashed</div>
+<div class="dotted">border-style: dotted — круглые точки</div>
+<div class="stage">Фон с rgba поверх синего:
+  <div class="glass">rgba(255, 255, 255, 0.35)</div>
+  <p class="faded" style="margin: 0">Полупрозрачный текст: rgba(255, 255, 255, 0.55)</p>
+</div>
+
+<h2 id="flex" class="new-page">11. Flexbox и grid</h2>
+<div class="row"><div>фикс.</div><div class="grow">flex: 1 занимает остаток</div><div>фикс.</div></div>
+<div class="row between"><div>justify-content:</div><div>space-between</div></div>
+<div class="row"><div>margin-left: auto →</div><div style="margin-left: auto">справа</div></div>
+<div class="cards">
+  <div><b>flex-wrap</b><br>карточки переносятся на новую строку</div>
+  <div><b>flex: 1 1 110pt</b><br>и растягиваются по ширине</div>
+  <div><b>gap</b><br>между ними 6pt</div>
+  <div><b>align-items: stretch</b><br>высота строки общая для всех карточек ряда</div>
+</div>
+<div class="stack"><div>flex-direction: column</div><div>align-items: center</div>
+  <div class="wide">align-self: stretch</div></div>
+<div class="grid3"><div>80pt</div><div>1fr</div><div>2fr</div>
+  <div class="span">grid-column: span 2</div><div>авто-размещение</div></div>
+<div class="tiles"><div>repeat(</div><div>auto-fill,</div><div>minmax(90pt,</div><div>1fr))</div>
+  <div>плитки</div><div>по ширине</div></div>
+
+<h2 id="fonts">12. Шрифты</h2>
+<p>Кернинг из GPOS: <span style="font-size: 20pt">AVATAR · Tokyo · WAVE · «Ты»</span></p>
+<p>Символов нет в Noto Sans, они берутся из следующего шрифта, где есть глиф:
+<span style="font-size: 13pt">→ ⇒ ✓ ✗ ★ ☎ ♠ ♣ ♥ ♦ ∑ ∞ ≈ ½</span>.
+Шрифты, которыми ничего не нарисовано, в PDF не встраиваются.</p>
+
+<h2 id="legacy">13. Старые атрибуты, min-width и max-width</h2>
+<table width="100%" border="1" cellpadding="4" cellspacing="0">
+  <tr bgcolor="#1a4d8f"><th align="left"><font color="white">bgcolor, align</font></th>
+    <th width="90"><font color="white">width=90</font></th></tr>
+  <tr><td valign="top">valign=top<br>cellpadding=4</td><td align="center">center</td></tr>
+</table>
+<div class="capped">max-width: 260pt и margin: auto — блок по центру</div>
+<div class="tall">min-height: 50pt — блок выше своего текста</div>
 
 </article>
 </main>
