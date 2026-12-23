@@ -8,11 +8,12 @@ mod table;
 use std::collections::HashMap;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Length, LineHeight, ListStyle, Position, Side, TextAlign,
-    WhiteSpace,
+    BorderStyle, Break, Color, Display, Hyphens, Length, LineHeight, ListStyle, Position, Side,
+    TextAlign, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
+use crate::hyphen;
 use crate::image::{self, Image};
 use crate::style::{Size, Style};
 
@@ -404,6 +405,8 @@ struct Atom {
     end: usize,
     width: f32,
     kind: Kind,
+    /// Ends a line inside a word: a hyphen follows, counted in `width`.
+    hyphen: bool,
 }
 
 struct Line {
@@ -1403,7 +1406,12 @@ impl<'a> Ctx<'a> {
                 };
                 let width = group.iter().map(|a| a.width).sum::<f32>()
                     + word_spacing * text.matches(' ').count() as f32;
-                self.emit_run(p, text, pen, baseline, width, word_spacing);
+                if last.hyphen {
+                    let text = format!("{text}-");
+                    self.emit_run(p, &text, pen, baseline, width, word_spacing);
+                } else {
+                    self.emit_run(p, text, pen, baseline, width, word_spacing);
+                }
                 pen += width;
             }
             end = (pen, top);
@@ -1540,6 +1548,7 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width: 0.0,
                     kind: Kind::Break,
+                    hyphen: false,
                 });
                 continue;
             }
@@ -1550,6 +1559,7 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width,
                     kind: Kind::Image,
+                    hyphen: false,
                 });
                 continue;
             }
@@ -1575,6 +1585,7 @@ impl<'a> Ctx<'a> {
                     end,
                     width,
                     kind,
+                    hyphen: false,
                 });
                 start = end;
             }
@@ -1630,6 +1641,22 @@ impl<'a> Ctx<'a> {
                     }
                 }
                 Kind::Word | Kind::Image => {
+                    let mut atom = atom;
+                    // A word that overflows fills the line up to a hyphen
+                    // when it can; the rest goes on as the next atom.
+                    while atom.kind == Kind::Word && wraps(&atom) {
+                        let width: f32 = cur.iter().map(|a| a.width).sum();
+                        let left = avail(&lines) - width;
+                        if atom.width <= left {
+                            break;
+                        }
+                        let Some((head, tail)) = self.hyphenate(pieces, atom, left) else {
+                            break;
+                        };
+                        cur.push(head);
+                        finish(&mut lines, std::mem::take(&mut cur), false);
+                        atom = tail;
+                    }
                     let width: f32 = cur.iter().map(|a| a.width).sum();
                     // Lines break after spaces and around images.
                     let can_break = |before: &Atom, after: &Atom| {
@@ -1674,6 +1701,44 @@ impl<'a> Ctx<'a> {
             line.last = true;
         }
         lines
+    }
+
+    /// Splits `atom` at its last hyphenation point whose head, hyphen
+    /// included, fits `room`.
+    fn hyphenate(&self, pieces: &[Piece], atom: Atom, room: f32) -> Option<(Atom, Atom)> {
+        let p = pieces.get(atom.piece)?;
+        let s = self.style(p.node);
+        if s.hyphens == Hyphens::None {
+            return None;
+        }
+        let text = p.text.get(atom.start..atom.end)?;
+        let dash = self.measure(p.font, "-", s.font_size);
+        for at in hyphen::points(text, s.hyphens == Hyphens::Auto)
+            .into_iter()
+            .rev()
+        {
+            let (Some(head), Some(tail)) = (text.get(..at), text.get(at..)) else {
+                continue;
+            };
+            let width = self.measure(p.font, head, s.font_size) + dash;
+            if width <= room {
+                let tail_width = self.measure(p.font, tail, s.font_size);
+                return Some((
+                    Atom {
+                        end: atom.start + at,
+                        width,
+                        hyphen: true,
+                        ..atom
+                    },
+                    Atom {
+                        start: atom.start + at,
+                        width: tail_width,
+                        ..atom
+                    },
+                ));
+            }
+        }
+        None
     }
 
     /// Splits an overlong word into parts; the first fits `first`, the rest `w`.
@@ -2043,6 +2108,39 @@ mod tests {
         assert_eq!(colors, [(0, 6.0, 188.0), (255, 144.0, 50.0)]);
         // Its text is beside the float, not under it.
         assert!(texts(&l).iter().all(|&(x, _, _)| x < 144.0));
+    }
+
+    #[test]
+    fn hyphenation() {
+        let text = "Программирование проектирование информационных систем";
+        let runs = |css: &str, body: &str| -> Vec<String> {
+            let l = lay(&format!("<p style='margin: 0; {css}'>{body}</p>"), 120.0);
+            texts(&l).iter().map(|t| t.2.to_owned()).collect()
+        };
+        let auto = runs("hyphens: auto", text);
+        assert!(auto.iter().any(|t| t.ends_with('-')), "{auto:?}");
+        // Taking the hyphens out at line ends gives back the text.
+        let joined: String = auto
+            .iter()
+            .map(|t| t.strip_suffix('-').map_or(format!("{t} "), str::to_owned))
+            .collect();
+        assert_eq!(joined.trim_end(), text);
+        // Lines stay within the width, hyphen included.
+        let font = Font::new(NOTO).unwrap();
+        assert!(auto.iter().all(|t| font.measure(t, 12.0) <= 120.0 + EPS));
+        assert!(!runs("", text).iter().any(|t| t.ends_with('-')));
+        // Soft hyphens break even without `auto`, and draw nothing elsewhere.
+        let soft = runs("", "Сверх\u{AD}естественный\u{AD}процессорище");
+        assert!(soft.iter().any(|t| t.ends_with('-')), "{soft:?}");
+        assert_eq!(
+            font.measure("при\u{AD}мер", 10.0),
+            font.measure("пример", 10.0)
+        );
+        assert!(
+            !runs("hyphens: none", "Сверх\u{AD}естественный\u{AD}процессорище")
+                .iter()
+                .any(|t| t.ends_with('-'))
+        );
     }
 
     #[test]

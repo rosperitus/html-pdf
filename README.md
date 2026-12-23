@@ -182,7 +182,9 @@ the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
 **Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles draw solid), `width`,
 `height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
-`line-height`, `text-align` including `justify`, `text-indent`, `text-decoration` (underline,
+`line-height`, `text-align` including `justify`, `text-indent`, `hyphens` (`manual` breaks at
+`&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
+alphabet of the word), `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
@@ -253,8 +255,11 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   embedded, so it costs nothing to pass a symbol font just in case.
 - Pair kerning from the font's GPOS `kern` feature (or its old `kern` table) is applied, but
   there is no other text shaping: no ligatures and no complex scripts (Arabic, Devanagari).
-  Latin, Cyrillic and Greek render correctly. Lines break at spaces only; there is no
-  hyphenation.
+  Latin, Cyrillic and Greek render correctly.
+- Hyphenation covers Russian and English only, by built-in rules rather than dictionaries.
+  Russian rules split syllables well; English rules are conservative: they find points at
+  common suffixes and prefixes and between two consonants, and miss many others. Other
+  languages break at spaces and soft hyphens only.
 - `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;
   alpha in colors (`rgba(0 0 0 / 40%)`) works.
 - GIF, SVG, WebP and interlaced PNG images are skipped.

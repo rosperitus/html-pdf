@@ -4,9 +4,9 @@ use std::rc::Rc;
 
 use crate::css::{
     self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
-    Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Justify, Length,
-    LineHeight, ListStyle, PageRule, Position, Pseudo, Selector, Sheet, Side, TextAlign, Track,
-    TrackSize, VerticalAlign, WhiteSpace,
+    Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Hyphens, Justify,
+    Length, LineHeight, ListStyle, PageRule, Position, Pseudo, Selector, Sheet, Side, TextAlign,
+    Track, TrackSize, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -57,6 +57,7 @@ pub struct Style {
     pub text_indent: Size,
     pub decoration: Decoration,
     pub white_space: WhiteSpace,
+    pub hyphens: Hyphens,
     pub break_before: Break,
     pub break_after: Break,
     pub break_inside: Break,
@@ -143,6 +144,7 @@ impl Style {
             text_indent: Size::Pt(0.0),
             decoration: Decoration::default(),
             white_space: WhiteSpace::Normal,
+            hyphens: Hyphens::Manual,
             break_before: Break::Auto,
             break_after: Break::Auto,
             break_inside: Break::Auto,
@@ -584,6 +586,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::TextIndent(l) => s.text_indent = size(*l),
         Decl::Decoration(d) => s.decoration = *d,
         Decl::WhiteSpace(w) => s.white_space = *w,
+        Decl::Hyphens(h) => s.hyphens = *h,
         Decl::BreakBefore(b) => s.break_before = *b,
         Decl::BreakAfter(b) => s.break_after = *b,
         Decl::BreakInside(b) => s.break_inside = *b,
@@ -673,6 +676,7 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "text-indent" => s.text_indent = p.text_indent,
         "text-decoration" => s.decoration = p.decoration,
         "white-space" => s.white_space = p.white_space,
+        "hyphens" | "-webkit-hyphens" => s.hyphens = p.hyphens,
         "break-before" => s.break_before = p.break_before,
         "break-after" => s.break_after = p.break_after,
         "break-inside" => s.break_inside = p.break_inside,

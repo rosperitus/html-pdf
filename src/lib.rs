@@ -12,6 +12,7 @@ mod css;
 mod error;
 mod font;
 mod html;
+mod hyphen;
 mod image;
 mod layout;
 mod pdf;

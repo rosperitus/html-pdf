@@ -175,6 +175,17 @@ pub enum Position {
     Fixed,
 }
 
+/// `hyphens`: where words may break with a hyphen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Hyphens {
+    None,
+    /// Only at soft hyphens (`&shy;`).
+    #[default]
+    Manual,
+    /// At soft hyphens, or by the Russian and English rules.
+    Auto,
+}
+
 /// `float`, and the sides `clear` clears.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Side {
@@ -306,6 +317,7 @@ pub enum Decl {
     TextIndent(Length),
     Decoration(Decoration),
     WhiteSpace(WhiteSpace),
+    Hyphens(Hyphens),
     BreakBefore(Break),
     BreakAfter(Break),
     BreakInside(Break),
@@ -1122,6 +1134,12 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             }
             one(Decl::Decoration(d))
         }
+        "hyphens" | "-webkit-hyphens" => one(Decl::Hyphens(match value {
+            "none" => Hyphens::None,
+            "manual" => Hyphens::Manual,
+            "auto" => Hyphens::Auto,
+            _ => return None,
+        })),
         "white-space" => one(Decl::WhiteSpace(match value {
             "normal" => WhiteSpace::Normal,
             "nowrap" => WhiteSpace::NoWrap,

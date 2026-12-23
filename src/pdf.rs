@@ -133,6 +133,9 @@ impl<'f> Document<'f> {
         let adjust = num(-run.word_spacing * 1000.0 / run.size);
         let mut prev: Option<(char, u16)> = None;
         for c in run.text.chars() {
+            if c == crate::hyphen::SHY {
+                continue;
+            }
             let gid = f.font.glyph(c);
             if gid != 0 {
                 f.used.entry(gid).or_insert(c);

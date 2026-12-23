@@ -91,6 +91,10 @@ impl<'a> Font<'a> {
         let mut total = 0.0;
         let mut prev: Option<(char, u16)> = None;
         for c in text.chars() {
+            // A soft hyphen shows only where a line breaks; layout adds that hyphen.
+            if c == crate::hyphen::SHY {
+                continue;
+            }
             let g = self.glyph(c);
             if let Some((pc, pg)) = prev {
                 total += kern(pc, pg, c, g);
