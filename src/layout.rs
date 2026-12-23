@@ -394,7 +394,15 @@ impl<'a> Ctx<'a> {
             .iter()
             .enumerate()
             .filter(|(_, f)| has(f))
-            .min_by_key(|(_, f)| (f.italic != p.italic, f.weight.abs_diff(p.weight)))
+            // A monospace font's wide advances leave gaps around its glyphs
+            // in proportional text, which looks worse than a weight mismatch.
+            .min_by_key(|(_, f)| {
+                (
+                    f.italic != p.italic,
+                    f.monospace != p.monospace,
+                    f.weight.abs_diff(p.weight),
+                )
+            })
             .map_or(primary, |(i, _)| i)
     }
 

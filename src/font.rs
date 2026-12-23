@@ -13,6 +13,8 @@ pub struct Font<'a> {
     pub(crate) family: String,
     pub(crate) weight: u16,
     pub(crate) italic: bool,
+    /// Every glyph has the same advance.
+    pub(crate) monospace: bool,
     /// Glyphs for U+0000..U+07FF (Latin, Greek, Cyrillic): a cmap lookup
     /// scans subtables and dominated layout time.
     low: Vec<u16>,
@@ -53,12 +55,21 @@ impl<'a> Font<'a> {
             })
             .collect();
         let kern = kern_subtables(&face);
+        // Many monospace fonts leave post.isFixedPitch unset; equal
+        // advances of 'i' and 'M' give them away.
+        let advance = |c: char| {
+            let g = face.glyph_index(c)?;
+            face.glyph_hor_advance(g)
+        };
+        let monospace = face.is_monospaced()
+            || matches!((advance('i'), advance('M')), (Some(a), Some(b)) if a == b && a > 0);
         Ok(Font {
             data,
             face,
             family,
             weight,
             italic,
+            monospace,
             low,
             kern,
         })
@@ -280,6 +291,7 @@ mod tests {
             (font.family.as_str(), font.weight, font.italic),
             ("noto sans", 400, false)
         );
+        assert!(!font.monospace);
         let (asc, desc, _) = font.vmetrics();
         assert!(asc > 0.0 && desc > 0.0);
         assert_eq!(
