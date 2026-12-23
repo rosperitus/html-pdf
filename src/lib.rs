@@ -142,7 +142,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     // Items sorted onto pages; a rect crossing page boundaries is cut into pieces.
     let page = |y: f32| (y / page_h).floor().max(0.0) as usize;
     let mut pages: Vec<Vec<Item>> = Vec::new();
-    let mut put = |p: usize, item: Item| -> Result<()> {
+    let put = |pages: &mut Vec<Vec<Item>>, p: usize, item: Item| -> Result<()> {
         if p >= MAX_PAGES {
             return Err(Error::TooManyPages);
         }
@@ -154,6 +154,8 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         }
         Ok(())
     };
+    // Shadow pieces past the last page so far wait to see if content reaches it.
+    let mut late = Vec::new();
     for item in lay.items {
         match item {
             Item::Rect { y, w, h, color, .. } | Item::Dashed { y, w, h, color, .. }
@@ -166,7 +168,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                     if let Item::Rect { y, h, .. } | Item::Dashed { y, h, .. } = &mut piece {
                         (*y, *h) = (y0, y1 - y0);
                     }
-                    put(p, piece)?;
+                    put(&mut pages, p, piece)?;
                 }
             }
             Item::Round {
@@ -177,11 +179,19 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                 radii,
                 color,
                 ring,
+                shadow,
             } if color.a > 0 && h > 0.0 && w > 0.0 => {
                 // Pieces cut at a page edge lose the corners and border there.
-                for p in page(y)..=page(y + h - 0.01) {
+                let (first_page, last_page) = (page(y), page(y + h - 0.01));
+                for p in first_page..=last_page {
                     let top = p as f32 * page_h;
-                    let (y0, y1) = (y.max(top), (y + h).min(top + page_h));
+                    // Only real page breaks cut: a shadow may reach above the first page.
+                    let y0 = if p == first_page { y } else { y.max(top) };
+                    let y1 = if p == last_page {
+                        y + h
+                    } else {
+                        (y + h).min(top + page_h)
+                    };
                     let first = y0 <= y + 0.01;
                     let last = y1 >= y + h - 0.01;
                     let [tl, tr, br, bl] = radii;
@@ -205,16 +215,27 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                                 l,
                             ]
                         }),
+                        shadow,
                     };
-                    put(p, piece)?;
+                    if shadow && p >= pages.len() {
+                        late.push((p, piece));
+                    } else {
+                        put(&mut pages, p, piece)?;
+                    }
                 }
             }
-            Item::Text { y, color, .. } if color.a > 0 => put(page(y), item)?,
+            Item::Text { y, color, .. } if color.a > 0 => put(&mut pages, page(y), item)?,
             Item::Image { y, .. }
             | Item::Link { y, .. }
             | Item::Anchor { y, .. }
-            | Item::Heading { y, .. } => put(page(y), item)?,
+            | Item::Heading { y, .. } => put(&mut pages, page(y), item)?,
             _ => {}
+        }
+    }
+    for (p, piece) in late {
+        if let Some(list) = pages.get_mut(p) {
+            // Under everything else on the page.
+            list.insert(0, piece.shifted(ml, mt - p as f32 * page_h));
         }
     }
     if pages.is_empty() {
@@ -329,6 +350,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     radii,
                     color,
                     ring,
+                    ..
                 } => doc.round_rect(*x, *y, *w, *h, *radii, *color, *ring),
                 Item::Dashed {
                     x,

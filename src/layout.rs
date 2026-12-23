@@ -62,6 +62,8 @@ pub enum Item {
         radii: [f32; 4],
         color: Color,
         ring: Option<[f32; 4]>,
+        /// A box-shadow layer: ink that never adds a page of its own.
+        shadow: bool,
     },
     /// A dashed or dotted border side drawn along the rectangle's long axis.
     Dashed {
@@ -2205,6 +2207,16 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             })
         });
     let mut out = Vec::new();
+    if let Some(([dx, dy, blur, spread], color)) = s.box_shadow {
+        shadow(
+            &mut out,
+            (x + dx, y + dy, w, h),
+            radii,
+            blur.max(0.0),
+            spread,
+            color,
+        );
+    }
     if let Some(bg) = s.background {
         out.push(if rounded {
             Item::Round {
@@ -2215,6 +2227,7 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
                 radii,
                 color: bg,
                 ring: None,
+                shadow: false,
             }
         } else {
             Item::Rect {
@@ -2235,6 +2248,7 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             radii,
             color: borders.first().map_or(s.color, |&f| color(f)),
             ring: Some(widths),
+            shadow: false,
         });
         return out;
     }
@@ -2253,6 +2267,48 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
         out.push(border(style, bx, by, bw, bh, color(side)));
     }
     out
+}
+
+/// Layers of a box shadow for the box `(x, y, w, h)` with corner `radii`.
+/// The blur is faked with layers stacked from `blur / 2` outside the
+/// spread edge to `blur / 2` inside it, so the shadow fades in evenly
+/// across the blur and reaches its color inside.
+/// ponytail: shows through transparent backgrounds, which CSS clips out
+fn shadow(
+    out: &mut Vec<Item>,
+    (x, y, w, h): (f32, f32, f32, f32),
+    radii: [f32; 4],
+    blur: f32,
+    spread: f32,
+    color: Color,
+) {
+    const LAYERS: u8 = 8;
+    let layers = if blur > 0.0 { LAYERS } else { 1 };
+    let alpha = f32::from(color.a) / 255.0;
+    // Coverage after k layers from the outside is alpha * k / layers.
+    let coverage = |k: u8| alpha * f32::from(k) / f32::from(layers);
+    for i in 0..layers {
+        let below = coverage(i);
+        let each = (coverage(i + 1) - below) / (1.0 - below).max(1e-6);
+        let color = Color {
+            a: (each * 255.0).round().clamp(1.0, 255.0) as u8,
+            ..color
+        };
+        let t = (f32::from(i) + 0.5) / f32::from(layers);
+        let grow = spread + blur * (0.5 - t);
+        // Always one item per layer: callers reserve by count.
+        let (w, h) = ((w + 2.0 * grow).max(0.0), (h + 2.0 * grow).max(0.0));
+        out.push(Item::Round {
+            x: x - grow,
+            y: y - grow,
+            w,
+            h,
+            radii: radii.map(|r| (r + grow).max(0.0).min(w.min(h) / 2.0)),
+            color,
+            ring: None,
+            shadow: true,
+        });
+    }
 }
 
 /// Margin and border-plus-padding on `side` (1 right, 3 left) of an inline box.
@@ -2757,6 +2813,43 @@ mod tests {
         );
         // Too wide to fit beside: below the float.
         assert!(at("below").1 > 36.0, "{t:?}");
+    }
+
+    #[test]
+    fn box_shadows() {
+        let l = lay(
+            "<div style='background: white; box-shadow: 2pt 3pt 4pt red; height: 20pt'></div>\
+             <div style='box-shadow: 0 0 0 2pt blue'></div>",
+            200.0,
+        );
+        let rounds: Vec<(f32, f32, f32, f32, u8)> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Round {
+                    x, y, w, h, color, ..
+                } => Some((*x, *y, *w, *h, color.a)),
+                _ => None,
+            })
+            .collect();
+        // Eight blurred layers then one hard one; the background comes after.
+        assert_eq!(rounds.len(), 9, "{rounds:?}");
+        let bg = l.items.iter().position(
+            |i| matches!(i, Item::Rect { color, .. } if color.r == 255 && color.g == 255),
+        );
+        let last_layer = l
+            .items
+            .iter()
+            .rposition(|i| matches!(i, Item::Round { .. }));
+        assert!(bg > Some(0) && last_layer > bg);
+        // Layers spread from blur / 2 outside the offset box to blur / 2 inside.
+        let (x, y, w, _, a) = rounds[0];
+        assert!((x - (6.0 + 2.0 - 1.75)).abs() < 0.01 && (y - (6.0 + 3.0 - 1.75)).abs() < 0.01);
+        assert!((w - (188.0 + 3.5)).abs() < 0.01 && a < 255);
+        // Spread without blur: one solid layer grown by the spread.
+        let (x, _, w, h, a) = rounds[8];
+        assert!((x - 4.0).abs() < 0.01 && (w - 192.0).abs() < 0.01 && (h - 4.0).abs() < 0.01);
+        assert_eq!(a, 255);
     }
 
     #[test]

@@ -32,6 +32,8 @@ pub struct Style {
     pub border_style: [BorderStyle; 4],
     /// Top-left, top-right, bottom-right, bottom-left.
     pub border_radius: [Size; 4],
+    /// Offset x and y, blur and spread in points, and color.
+    pub box_shadow: Option<([f32; 4], Color)>,
     pub width: Size,
     pub height: Size,
     pub float: Side,
@@ -138,6 +140,7 @@ impl Style {
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
             border_radius: [Size::Pt(0.0); 4],
+            box_shadow: None,
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -190,6 +193,7 @@ impl Style {
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
             border_radius: [Size::Pt(0.0); 4],
+            box_shadow: None,
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -913,6 +917,15 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         }
         Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
         Decl::Content(c) => s.content = c.clone(),
+        Decl::BoxShadow(shadow) => {
+            s.box_shadow = shadow.map(|(lengths, c)| {
+                let pt = lengths.map(|l| match size(l) {
+                    Size::Pt(p) => p,
+                    _ => 0.0,
+                });
+                (pt, c.unwrap_or(s.color))
+            });
+        }
         Decl::NewContext(i, on) => {
             if let Some(slot) = s.new_context.get_mut(*i) {
                 *slot = *on;

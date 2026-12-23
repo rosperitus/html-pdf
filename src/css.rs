@@ -391,6 +391,8 @@ pub enum Decl {
     /// `display: flow-root` or an `overflow` other than `visible`: the box
     /// starts a block formatting context. Index 0 is display, 1 overflow.
     NewContext(usize, bool),
+    /// `box-shadow`: offsets, blur, spread and color (`None` is currentcolor).
+    BoxShadow(Option<([Length; 4], Option<Color>)>),
     /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
     Content(Option<Rc<[Content]>>),
     /// A custom property `--name: value`.
@@ -1335,6 +1337,27 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             } else {
                 Decl::MaxHeight(l)
             })
+        }
+        "box-shadow" if value == "none" => one(Decl::BoxShadow(None)),
+        "box-shadow" => {
+            // ponytail: only the first outer shadow is drawn; inset shadows are skipped
+            let shadow = split_top(value, |c| c == ',').into_iter().find_map(|one| {
+                let parts = split_ws(one.trim());
+                if parts.contains(&"inset") {
+                    return None;
+                }
+                let lengths: Vec<Length> = parts.iter().filter_map(|t| length(t)).collect();
+                let colors: Vec<Color> = parts.iter().filter_map(|t| color(t)).collect();
+                if lengths.len() < 2 || lengths.len() > 4 || colors.len() > 1 {
+                    return None;
+                }
+                if lengths.len() + colors.len() != parts.len() {
+                    return None;
+                }
+                let get = |i: usize| lengths.get(i).copied().unwrap_or(Length::Pt(0.0));
+                Some(([get(0), get(1), get(2), get(3)], colors.first().copied()))
+            })?;
+            one(Decl::BoxShadow(Some(shadow)))
         }
         "color" if value == "currentcolor" => one(Decl::Inherit("color")),
         "color" => one(Decl::Color(color(value)?)),
