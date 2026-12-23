@@ -79,6 +79,8 @@ pub struct Text<'a> {
     pub color: Color,
     /// Extra advance after each U+0020, in points.
     pub word_spacing: f32,
+    /// Extra advance after each character, in points.
+    pub char_spacing: f32,
     pub text: &'a str,
 }
 
@@ -121,9 +123,15 @@ impl<'f> Document<'f> {
         };
         page.set_fill(run.color, &mut self.alphas);
         f.drawn = true;
+        // Tc stays in the graphics state after ET, so it is reset below.
+        let spacing = if run.char_spacing == 0.0 {
+            String::new()
+        } else {
+            format!("{} Tc ", num(run.char_spacing))
+        };
         let _ = write!(
             page.content,
-            "BT /F{} {} Tf {} {} Td [<",
+            "BT /F{} {} Tf {spacing}{} {} Td [<",
             run.font,
             num(run.size),
             num(x),
@@ -156,6 +164,9 @@ impl<'f> Document<'f> {
             prev = Some((c, gid));
         }
         page.content.push_str(">] TJ ET\n");
+        if !spacing.is_empty() {
+            page.content.push_str("0 Tc\n");
+        }
     }
 
     /// Fills a rectangle given by its top-left corner.
@@ -717,6 +728,7 @@ mod tests {
             size: 12.0,
             color: Color::BLACK,
             word_spacing: 0.0,
+            char_spacing: 0.0,
             text,
         };
         doc.add_page(595.0, 842.0);

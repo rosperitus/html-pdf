@@ -7,7 +7,7 @@ use crate::css::{
     self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
     Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Hyphens, Justify,
     Length, LineHeight, ListStyle, PageRule, Position, Pseudo, Selector, Sheet, Side, TextAlign,
-    Track, TrackSize, VerticalAlign, WhiteSpace,
+    TextTransform, Track, TrackSize, VerticalAlign, WhiteSpace,
 };
 use crate::html::{self, Dom, Element, NodeData};
 use crate::layout::Resolve;
@@ -56,6 +56,9 @@ pub struct Style {
     pub line_height: LineHeight,
     pub text_align: TextAlign,
     pub text_indent: Size,
+    pub text_transform: TextTransform,
+    /// Points added after each character.
+    pub letter_spacing: f32,
     pub decoration: Decoration,
     pub white_space: WhiteSpace,
     pub hyphens: Hyphens,
@@ -145,6 +148,8 @@ impl Style {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Left,
             text_indent: Size::Pt(0.0),
+            text_transform: TextTransform::None,
+            letter_spacing: 0.0,
             decoration: Decoration::default(),
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
@@ -669,6 +674,8 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         }
         Decl::TextAlign(a) => s.text_align = *a,
         Decl::TextIndent(l) => s.text_indent = size(*l),
+        Decl::TextTransform(t) => s.text_transform = *t,
+        Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),
         Decl::Decoration(d) => s.decoration = *d,
         Decl::WhiteSpace(w) => s.white_space = *w,
         Decl::Hyphens(h) => s.hyphens = *h,
@@ -759,6 +766,8 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "line-height" => s.line_height = p.line_height,
         "text-align" => s.text_align = p.text_align,
         "text-indent" => s.text_indent = p.text_indent,
+        "text-transform" => s.text_transform = p.text_transform,
+        "letter-spacing" => s.letter_spacing = p.letter_spacing,
         "text-decoration" => s.decoration = p.decoration,
         "white-space" => s.white_space = p.white_space,
         "hyphens" | "-webkit-hyphens" => s.hyphens = p.hyphens,

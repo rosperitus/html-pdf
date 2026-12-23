@@ -271,6 +271,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                 size: s.font_size,
                 color: s.color,
                 word_spacing: 0.0,
+                char_spacing: 0.0,
                 text: &text,
             };
             doc.text(x, baseline, &run);
@@ -301,6 +302,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     size,
                     color,
                     word_spacing,
+                    letter_spacing,
                     text,
                 } => doc.text(
                     *x,
@@ -310,6 +312,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                         size: *size,
                         color: *color,
                         word_spacing: *word_spacing,
+                        char_spacing: *letter_spacing,
                         text,
                     },
                 ),

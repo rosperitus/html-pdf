@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use crate::css::{
     BorderStyle, Break, Color, Display, Hyphens, Length, LineHeight, ListStyle, Position, Side,
-    TextAlign, WhiteSpace,
+    TextAlign, TextTransform, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -37,6 +37,8 @@ pub enum Item {
         size: f32,
         color: Color,
         word_spacing: f32,
+        /// Points after each character.
+        letter_spacing: f32,
         text: String,
     },
     /// Index into [`Layout::images`]; `y` is the top edge.
@@ -656,10 +658,17 @@ impl<'a> Ctx<'a> {
         self.kerns.get(font, ga, gb, || f.pair_kern(a, ga, b, gb))
     }
 
-    /// Width of `text` in font `font` at `size`.
-    fn measure(&self, font: usize, text: &str, size: f32) -> f32 {
+    /// Width of `text` in font `font` with the size and letter spacing of `s`.
+    fn measure(&self, font: usize, text: &str, s: &Style) -> f32 {
         self.fonts.get(font).map_or(0.0, |f| {
-            f.measure_by(text, size, |a, ga, b, gb| self.kern(font, a, ga, b, gb))
+            let glyphs = f.measure_by(text, s.font_size, |a, ga, b, gb| {
+                self.kern(font, a, ga, b, gb)
+            });
+            if s.letter_spacing == 0.0 {
+                return glyphs;
+            }
+            let chars = text.chars().filter(|&c| c != hyphen::SHY).count();
+            glyphs + s.letter_spacing * chars as f32
         })
     }
 
@@ -1145,7 +1154,7 @@ impl<'a> Ctx<'a> {
             ListStyle::LowerRoman => format!("{}. ", roman(ordinal).to_lowercase()),
             ListStyle::UpperRoman => format!("{}. ", roman(ordinal)),
         };
-        let width = self.measure(font, &text, s.font_size);
+        let width = self.measure(font, &text, s);
         self.items.push(Item::Text {
             x: content_x - width,
             y: baseline,
@@ -1153,6 +1162,7 @@ impl<'a> Ctx<'a> {
             size: s.font_size,
             color: s.color,
             word_spacing: 0.0,
+            letter_spacing: s.letter_spacing,
             text,
         });
     }
@@ -1193,6 +1203,7 @@ impl<'a> Ctx<'a> {
                     image: None,
                     link,
                 };
+                let t = transform(t, s.text_transform, *prev_space);
                 for c in t.chars() {
                     // A character the font lacks starts a run in one that has it.
                     if !c.is_whitespace() {
@@ -1465,6 +1476,7 @@ impl<'a> Ctx<'a> {
             size,
             color: s.color,
             word_spacing,
+            letter_spacing: s.letter_spacing,
             text: text.to_owned(),
         });
         self.link_item(p, x, baseline - asc * em, width, (asc + desc) * em);
@@ -1577,7 +1589,7 @@ impl<'a> Ctx<'a> {
                 let end = p.text[start..]
                     .find(|c| is_space(c) != space)
                     .map_or(p.text.len(), |e| start + e);
-                let width = self.measure(p.font, &p.text[start..end], s.font_size);
+                let width = self.measure(p.font, &p.text[start..end], s);
                 let kind = if space { Kind::Space } else { Kind::Word };
                 atoms.push(Atom {
                     piece: i,
@@ -1712,7 +1724,7 @@ impl<'a> Ctx<'a> {
             return None;
         }
         let text = p.text.get(atom.start..atom.end)?;
-        let dash = self.measure(p.font, "-", s.font_size);
+        let dash = self.measure(p.font, "-", s);
         for at in hyphen::points(text, s.hyphens == Hyphens::Auto)
             .into_iter()
             .rev()
@@ -1720,9 +1732,9 @@ impl<'a> Ctx<'a> {
             let (Some(head), Some(tail)) = (text.get(..at), text.get(at..)) else {
                 continue;
             };
-            let width = self.measure(p.font, head, s.font_size) + dash;
+            let width = self.measure(p.font, head, s) + dash;
             if width <= room {
-                let tail_width = self.measure(p.font, tail, s.font_size);
+                let tail_width = self.measure(p.font, tail, s);
                 return Some((
                     Atom {
                         end: atom.start + at,
@@ -1749,6 +1761,7 @@ impl<'a> Ctx<'a> {
         let (Some(font), size) = (self.fonts.get(p.font), self.style(p.node).font_size) else {
             return vec![atom];
         };
+        let ls = self.style(p.node).letter_spacing;
         let Some(text) = p.text.get(atom.start..atom.end) else {
             return vec![atom];
         };
@@ -1763,7 +1776,7 @@ impl<'a> Ctx<'a> {
                 Some((pc, pg)) if at > start => self.kern(p.font, pc, pg, c, g),
                 _ => 0.0,
             };
-            let cw = (kern + font.advance(g)) * size / 1000.0;
+            let cw = (kern + font.advance(g)) * size / 1000.0 + ls;
             if width + cw > limit && at > start {
                 parts.push(Atom {
                     start,
@@ -1772,7 +1785,7 @@ impl<'a> Ctx<'a> {
                     ..atom
                 });
                 (start, width, limit) = (at, 0.0, w);
-                width += font.advance(g) * size / 1000.0;
+                width += font.advance(g) * size / 1000.0 + ls;
             } else {
                 width += cw;
             }
@@ -1875,6 +1888,29 @@ fn place_lines(
         i += 1;
     }
     tops
+}
+
+/// `text` after `text-transform`; `word_start` says whether the text that
+/// came before ended a word, for `capitalize`.
+fn transform(text: &str, t: TextTransform, word_start: bool) -> std::borrow::Cow<'_, str> {
+    match t {
+        TextTransform::None => text.into(),
+        TextTransform::Uppercase => text.to_uppercase().into(),
+        TextTransform::Lowercase => text.to_lowercase().into(),
+        TextTransform::Capitalize => {
+            let mut out = String::with_capacity(text.len());
+            let mut start = word_start;
+            for c in text.chars() {
+                if start && c.is_alphanumeric() {
+                    out.extend(c.to_uppercase());
+                } else {
+                    out.push(c);
+                }
+                start = c.is_whitespace() || (start && !c.is_alphanumeric());
+            }
+            out.into()
+        }
+    }
 }
 
 /// A border side as a rectangle in `style`.
@@ -2141,6 +2177,35 @@ mod tests {
                 .iter()
                 .any(|t| t.ends_with('-'))
         );
+    }
+
+    #[test]
+    fn text_transform_and_letter_spacing() {
+        let words = |css: &str, body: &str| -> Vec<String> {
+            let l = lay(&format!("<p style='{css}'>{body}</p>"), 400.0);
+            texts(&l).iter().map(|t| t.2.to_owned()).collect()
+        };
+        assert_eq!(
+            words("text-transform: uppercase", "Привет, world"),
+            ["ПРИВЕТ, WORLD"]
+        );
+        assert_eq!(
+            words("text-transform: capitalize", "«слово» и кто-то <b>ещё</b>"),
+            ["«Слово» И Кто-то ", "Ещё"]
+        );
+        // Letter spacing widens every character, and the next run starts after it.
+        let l = lay("<p style='letter-spacing: 2pt'>abc<b>d</b></p>", 400.0);
+        let t = texts(&l);
+        let font = Font::new(NOTO).unwrap();
+        let gap = t[1].0 - t[0].0;
+        assert!(
+            (gap - (font.measure("abc", 12.0) + 6.0)).abs() < 0.01,
+            "{gap}"
+        );
+        let Item::Text { letter_spacing, .. } = &l.items[0] else {
+            panic!()
+        };
+        assert_eq!(*letter_spacing, 2.0);
     }
 
     #[test]

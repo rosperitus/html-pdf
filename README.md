@@ -189,7 +189,7 @@ the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
 **Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles draw solid), `width`,
 `height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
-`line-height`, `text-align` including `justify`, `text-indent`, `hyphens` (`manual` breaks at
+`line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
 alphabet of the word), `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,

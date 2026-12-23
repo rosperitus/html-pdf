@@ -214,6 +214,15 @@ pub enum Display {
     None,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAlign {
     Left,
@@ -315,6 +324,9 @@ pub enum Decl {
     LineHeight(LineHeight),
     TextAlign(TextAlign),
     TextIndent(Length),
+    TextTransform(TextTransform),
+    /// Extra advance after each character; `Pt(0)` is `normal`.
+    LetterSpacing(Length),
     Decoration(Decoration),
     WhiteSpace(WhiteSpace),
     Hyphens(Hyphens),
@@ -1187,6 +1199,20 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             Length::Auto => None,
             l => one(Decl::TextIndent(l)),
         },
+        "text-transform" => one(Decl::TextTransform(match value {
+            "none" => TextTransform::None,
+            "uppercase" => TextTransform::Uppercase,
+            "lowercase" => TextTransform::Lowercase,
+            "capitalize" => TextTransform::Capitalize,
+            _ => return None,
+        })),
+        "letter-spacing" => one(Decl::LetterSpacing(match value {
+            "normal" => Length::Pt(0.0),
+            v => match length(v)? {
+                Length::Auto | Length::Percent(_) => return None,
+                l => l,
+            },
+        })),
         "text-decoration" | "text-decoration-line" => {
             let mut d = Decoration::default();
             for t in &tokens {
