@@ -33,6 +33,8 @@ struct Cell {
 struct Sizes {
     basis: f32,
     min: f32,
+    /// `max-width`, or infinity; never below `min`.
+    max: f32,
     grow: f32,
     shrink: f32,
     /// `margin-left: auto`, `margin-right: auto`.
@@ -55,11 +57,13 @@ fn size(v: Size, w: f32) -> f32 {
     }
 }
 
-/// Final margin-box main sizes for `avail` points (CSS Flexbox §9.7), with
-/// the automatic minimum size and without max sizes.
+/// Final margin-box main sizes for `avail` points (CSS Flexbox §9.7).
 fn resolve_flexible(items: &[Sizes], avail: f32) -> Vec<f32> {
     let n = items.len();
-    let hyp: Vec<f32> = items.iter().map(|i| i.basis.max(i.min)).collect();
+    let hyp: Vec<f32> = items
+        .iter()
+        .map(|i| i.basis.min(i.max).max(i.min))
+        .collect();
     let growing = hyp.iter().sum::<f32>() < avail;
     let mut size = hyp.clone();
     let mut frozen: Vec<bool> = items
@@ -90,22 +94,30 @@ fn resolve_flexible(items: &[Sizes], avail: f32) -> Vec<f32> {
             }
         };
         let total: f32 = open.iter().map(|&i| weight(i)).sum();
-        let mut clamped = false;
+        // Sum of clamped minus unclamped sizes: positive means min
+        // violations win and only those freeze, negative the max ones.
+        let mut violation = 0.0;
+        let mut clamped = Vec::new();
         for &i in &open {
             let share = if total > 0.0 {
                 free * weight(i) / total
             } else {
                 0.0
             };
-            size[i] = items[i].basis + share;
-            if size[i] < items[i].min {
-                size[i] = items[i].min;
-                frozen[i] = true;
-                clamped = true;
+            let target = items[i].basis + share;
+            size[i] = target.min(items[i].max).max(items[i].min);
+            if size[i] != target {
+                violation += size[i] - target;
+                clamped.push((i, size[i] > target));
             }
         }
-        if !clamped {
+        if clamped.is_empty() {
             break;
+        }
+        for (i, is_min) in clamped {
+            if violation == 0.0 || (violation > 0.0) == is_min {
+                frozen[i] = true;
+            }
         }
     }
     size
@@ -247,6 +259,7 @@ impl Ctx<'_> {
             return Sizes {
                 basis: bmax,
                 min: bmin,
+                max: f32::INFINITY,
                 grow: 0.0,
                 shrink: 1.0,
                 auto: (false, false),
@@ -264,15 +277,22 @@ impl Ctx<'_> {
         // The automatic minimum: no narrower than the content, or than the
         // specified width when that is smaller (CSS Flexbox §4.5).
         let replaced = self.dom.element(c).is_some_and(|e| e.tag == "img");
-        let min = if s.width == Size::Auto || replaced {
-            bmin
+        let max = match s.max_width {
+            Size::Auto => f32::INFINITY,
+            v => outer(size(v, w)),
+        };
+        let min = if s.min_width != Size::Auto {
+            outer(size(s.min_width, w))
+        } else if s.width == Size::Auto || replaced {
+            bmin.min(max)
         } else {
             let content = self.content_widths(c).0 + edges + margins;
-            content.min(bmin)
+            content.min(bmin).min(max)
         };
         Sizes {
             basis,
             min,
+            max: max.max(min),
             grow: s.flex.grow,
             shrink: s.flex.shrink,
             auto: (s.margin[3] == Size::Auto, s.margin[1] == Size::Auto),
@@ -295,7 +315,7 @@ impl Ctx<'_> {
         let mut lines: Vec<Vec<usize>> = vec![Vec::new()];
         let mut used = 0.0;
         for (i, sz) in sizes.iter().enumerate() {
-            let hyp = sz.basis.max(sz.min);
+            let hyp = sz.basis.min(sz.max).max(sz.min);
             if let Some(line) = lines.last_mut() {
                 if s.flex.wrap && !line.is_empty() && used + gap + hyp > w + EPS {
                     lines.push(vec![i]);
@@ -619,6 +639,7 @@ mod tests {
         Sizes {
             basis,
             min,
+            max: f32::INFINITY,
             grow,
             shrink,
             auto: (false, false),
@@ -642,6 +663,13 @@ mod tests {
             60.0,
         );
         assert_eq!(r, [50.0, 40.0]);
+        // A max size freezes its item and the rest takes the remainder.
+        let capped = Sizes {
+            max: 30.0,
+            ..item(0.0, 0.0, 1.0, 1.0)
+        };
+        let r = resolve_flexible(&[capped, item(0.0, 0.0, 1.0, 1.0)], 100.0);
+        assert_eq!(r, [30.0, 70.0]);
     }
 
     #[test]

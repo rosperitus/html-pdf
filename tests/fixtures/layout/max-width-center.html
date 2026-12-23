@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<meta name="description" content="max-width narrows an auto-width block and auto margins center it; min-width widens a fixed one">
+<meta name="pages" content="1">
+<meta name="x" content="Mid 85">
+<meta name="x" content="Right 160">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+.c { max-width: 90pt; margin: 0 auto }
+.w { width: 50pt; min-width: 200pt }
+.w div { width: 40pt; margin-left: auto }
+</style>
+<div class="c">Mid</div>
+<div class="w"><div>Right</div></div>

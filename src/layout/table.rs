@@ -226,7 +226,17 @@ impl Ctx<'_> {
             let (a, b) = self.content_widths(id);
             (a + edges, b + edges)
         };
-        (min + margins, max + margins)
+        let border_box = |w: f32| if s.border_box { w } else { w + edges };
+        let clamp = |mut v: f32| {
+            if let Size::Pt(m) = s.max_width {
+                v = v.min(border_box(m));
+            }
+            if let Size::Pt(m) = s.min_width {
+                v = v.max(border_box(m));
+            }
+            v
+        };
+        (clamp(min) + margins, clamp(max) + margins)
     }
 
     /// Border-box min and max widths of a cell. Percentages resolve against

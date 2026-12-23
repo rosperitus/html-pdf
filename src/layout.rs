@@ -540,6 +540,20 @@ impl<'a> Ctx<'a> {
             (None, Size::Auto) => None,
             (None, w) => Some(if s.border_box { pct(w) - edges } else { pct(w) }.max(0.0)),
         };
+        // min-width and max-width clamp the content width; a clamped auto
+        // width behaves as specified, so auto margins center the box.
+        // ponytail: images and flex items are sized elsewhere and not clamped here
+        let fixed = if replaced.is_some() || self.flex_item == Some(id) {
+            fixed
+        } else {
+            let content = |v: Size| if s.border_box { pct(v) - edges } else { pct(v) };
+            let mut w = fixed.unwrap_or(avail);
+            if s.max_width != Size::Auto {
+                w = w.min(content(s.max_width));
+            }
+            w = w.max(content(s.min_width)).max(0.0);
+            (fixed.is_some() || (w - avail).abs() > EPS).then_some(w)
+        };
         let width = match fixed {
             None => avail,
             Some(content) => {
@@ -554,11 +568,16 @@ impl<'a> Ctx<'a> {
             }
         };
         // ponytail: percentage heights need a definite containing height; treated as auto
-        let height = match (replaced, s.height) {
-            (Some((_, _, h)), _) => Some(h),
-            (None, Size::Pt(h)) if s.border_box => Some((h - bt - pt - pb - bb).max(0.0)),
-            (None, Size::Pt(h)) => Some(h.max(0.0)),
+        let content_h = |v: Size| match v {
+            Size::Pt(h) if s.border_box => Some((h - bt - pt - pb - bb).max(0.0)),
+            Size::Pt(h) => Some(h.max(0.0)),
             _ => None,
+        };
+        let (min_h, max_h) = (content_h(s.min_height), content_h(s.max_height));
+        let clamp_h = |h: f32| max_h.map_or(h, |m| h.min(m)).max(min_h.unwrap_or(0.0));
+        let height = match (replaced, content_h(s.height)) {
+            (Some((_, _, h)), _) => Some(h),
+            (None, h) => h.map(clamp_h),
         };
 
         let outer_link = self.link;
@@ -627,6 +646,9 @@ impl<'a> Ctx<'a> {
         if let Some(h) = height {
             flow.resolve();
             flow.y = content_top + h;
+        } else if min_h.is_some() || max_h.is_some() {
+            flow.resolve();
+            flow.y = content_top + clamp_h(flow.y - content_top);
         } else if bb > 0.0 || pb > 0.0 {
             flow.resolve();
         }

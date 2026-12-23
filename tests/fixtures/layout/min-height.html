@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<meta name="description" content="min-height pushes later blocks down and max-height caps a fixed height, so exactly 160pt fills page 1; a flex item stops at its max-width">
+<meta name="pages" content="2">
+<meta name="page-1" content="A">
+<meta name="page-2" content="Last">
+<meta name="row" content="Next Tail">
+<meta name="x" content="Tail 40">
+<style>
+@page { size: 300pt 200pt; margin: 20pt }
+body { margin: 0; font-size: 10pt; line-height: 20pt }
+.tall { min-height: 120pt }
+.cap { max-height: 20pt; height: 60pt }
+.side { display: flex; justify-content: flex-start }
+.side div { flex: 1 }
+.side div:first-child { max-width: 40pt }
+</style>
+<div class="tall">A</div>
+<div class="cap">B</div>
+<div class="side"><div>Next</div><div>Tail</div></div>
+<div>Last</div>

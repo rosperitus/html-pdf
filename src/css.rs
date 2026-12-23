@@ -262,6 +262,11 @@ pub enum Decl {
     BorderColor(usize, Option<Color>),
     Width(Length),
     Height(Length),
+    /// Min and max width and height; `Auto` is `auto` or `none`.
+    MinWidth(Length),
+    MaxWidth(Length),
+    MinHeight(Length),
+    MaxHeight(Length),
     Color(Color),
     Background(Color),
     /// Lowercase family names in preference order.
@@ -977,6 +982,22 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "display" => one(Decl::Display(display(value)?)),
         "width" => one(Decl::Width(non_negative(value)?)),
         "height" => one(Decl::Height(non_negative(value)?)),
+        "min-width" => one(Decl::MinWidth(non_negative(value)?)),
+        "min-height" => one(Decl::MinHeight(non_negative(value)?)),
+        "max-width" | "max-height" => {
+            let l = if value == "none" {
+                Length::Auto
+            } else if value == "auto" {
+                return None;
+            } else {
+                non_negative(value)?
+            };
+            one(if name == "max-width" {
+                Decl::MaxWidth(l)
+            } else {
+                Decl::MaxHeight(l)
+            })
+        }
         "color" if value == "currentcolor" => one(Decl::Inherit("color")),
         "color" => one(Decl::Color(color(value)?)),
         "background-color" => one(Decl::Background(color(value)?)),

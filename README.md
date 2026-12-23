@@ -181,7 +181,7 @@ Level 3; `!important` and `inherit` work as in CSS 2.1. A rule with any other se
 the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
 **Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles draw solid), `width`,
-`height`, `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
+`height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
 `line-height`, `text-align` including `justify`, `text-indent`, `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` in table cells, `list-style-type`,
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
@@ -226,7 +226,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
 ## Limitations
 
 - No floats, `position`, transforms or JavaScript. `flex-direction: column` lays out as
-  normal block flow; `grid-row`, `grid-template-rows`, named areas, `min-width`/`max-width`
+  normal block flow; `grid-row`, `grid-template-rows`, named areas
   and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).
