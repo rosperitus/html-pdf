@@ -170,6 +170,46 @@ impl<'f> Document<'f> {
     }
 
     /// Fills a rectangle given by its top-left corner.
+    /// A rounded rectangle; with `ring` (widths top, right, bottom, left)
+    /// only the band inside its edge, filled even-odd.
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [f32; 4],
+        color: Color,
+        ring: Option<[f32; 4]>,
+    ) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        page.set_fill(color, &mut self.alphas);
+        let height = page.height;
+        rounded_path(&mut page.content, height, x, y, w, h, radii);
+        let op = match ring {
+            Some([t, r, b, l]) => {
+                let (iw, ih) = (w - l - r, h - t - b);
+                if iw > 0.0 && ih > 0.0 {
+                    let [tl, tr, br, bl] = radii;
+                    let inner = [
+                        (tl - t.max(l)).max(0.0),
+                        (tr - t.max(r)).max(0.0),
+                        (br - b.max(r)).max(0.0),
+                        (bl - b.max(l)).max(0.0),
+                    ];
+                    rounded_path(&mut page.content, height, x + l, y + t, iw, ih, inner);
+                }
+                "f*"
+            }
+            None => "f",
+        };
+        page.content.push_str(op);
+        page.content.push('\n');
+    }
+
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
         let Some(page) = self.pages.last_mut() else {
             return;
@@ -255,14 +295,21 @@ impl<'f> Document<'f> {
     }
 
     /// Draws image `index` into the rectangle given by its top-left corner.
-    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, index: usize) {
+    /// Draws image `index`, clipped to rounded corners when `radii` has any.
+    pub fn image(&mut self, x: f32, y: f32, w: f32, h: f32, index: usize, radii: [f32; 4]) {
         let Some(page) = self.pages.last_mut() else {
             return;
         };
         if index < self.images.len() {
+            page.content.push_str("q ");
+            if radii.iter().any(|&r| r > 0.0) {
+                let height = page.height;
+                rounded_path(&mut page.content, height, x, y, w, h, radii);
+                page.content.push_str("W n ");
+            }
             let _ = writeln!(
                 page.content,
-                "q {} 0 0 {} {} {} cm /Im{index} Do Q",
+                "{} 0 0 {} {} {} cm /Im{index} Do Q",
                 num(w),
                 num(h),
                 num(x),
@@ -483,6 +530,32 @@ fn write_outline(
 }
 
 /// UTF-16BE hex string with a byte order mark (§7.9.2.2).
+/// Appends a closed rounded-rectangle subpath; `y` grows down from the top
+/// of a page `page_h` tall. Corners are cubic Béziers.
+fn rounded_path(out: &mut String, page_h: f32, x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) {
+    // Control point distance for a quarter circle.
+    const K: f32 = 0.552_284_8;
+    let [tl, tr, br, bl] = r;
+    let p = |x: f32, y: f32| format!("{} {}", num(x), num(page_h - y));
+    // A corner from `a` to `b` around the box corner `c`.
+    let corner = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
+        let c1 = (a.0 + (c.0 - a.0) * K, a.1 + (c.1 - a.1) * K);
+        let c2 = (b.0 + (c.0 - b.0) * K, b.1 + (c.1 - b.1) * K);
+        format!("{} {} {} c ", p(c1.0, c1.1), p(c2.0, c2.1), p(b.0, b.1))
+    };
+    let (r, b) = (x + w, y + h);
+    out.push_str(&format!("{} m ", p(x + tl, y)));
+    out.push_str(&format!("{} l ", p(r - tr, y)));
+    out.push_str(&corner((r - tr, y), (r, y + tr), (r, y)));
+    out.push_str(&format!("{} l ", p(r, b - br)));
+    out.push_str(&corner((r, b - br), (r - br, b), (r, b)));
+    out.push_str(&format!("{} l ", p(x + bl, b)));
+    out.push_str(&corner((x + bl, b), (x, b - bl), (x, b)));
+    out.push_str(&format!("{} l ", p(x, y + tl)));
+    out.push_str(&corner((x, y + tl), (x + tl, y), (x, y)));
+    out.push_str("h ");
+}
+
 fn text_string(s: &str) -> String {
     let mut out = String::from("<FEFF");
     for unit in s.encode_utf16() {

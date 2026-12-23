@@ -167,6 +167,46 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
                     put(p, piece)?;
                 }
             }
+            Item::Round {
+                x,
+                y,
+                w,
+                h,
+                radii,
+                color,
+                ring,
+            } if color.a > 0 && h > 0.0 && w > 0.0 => {
+                // Pieces cut at a page edge lose the corners and border there.
+                for p in page(y)..=page(y + h - 0.01) {
+                    let top = p as f32 * page_h;
+                    let (y0, y1) = (y.max(top), (y + h).min(top + page_h));
+                    let first = y0 <= y + 0.01;
+                    let last = y1 >= y + h - 0.01;
+                    let [tl, tr, br, bl] = radii;
+                    let piece = Item::Round {
+                        x,
+                        y: y0,
+                        w,
+                        h: y1 - y0,
+                        radii: [
+                            if first { tl } else { 0.0 },
+                            if first { tr } else { 0.0 },
+                            if last { br } else { 0.0 },
+                            if last { bl } else { 0.0 },
+                        ],
+                        color,
+                        ring: ring.map(|[t, r, b, l]| {
+                            [
+                                if first { t } else { 0.0 },
+                                r,
+                                if last { b } else { 0.0 },
+                                l,
+                            ]
+                        }),
+                    };
+                    put(p, piece)?;
+                }
+            }
             Item::Text { y, color, .. } if color.a > 0 => put(page(y), item)?,
             Item::Image { y, .. }
             | Item::Link { y, .. }
@@ -279,6 +319,15 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         for item in items {
             match item {
                 Item::Rect { x, y, w, h, color } => doc.rect(*x, *y, *w, *h, *color),
+                Item::Round {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radii,
+                    color,
+                    ring,
+                } => doc.round_rect(*x, *y, *w, *h, *radii, *color, *ring),
                 Item::Dashed {
                     x,
                     y,
@@ -287,7 +336,14 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     color,
                     dotted,
                 } => doc.dashed(*x, *y, *w, *h, *color, *dotted),
-                Item::Image { x, y, w, h, image } => doc.image(*x, *y, *w, *h, *image),
+                Item::Image {
+                    x,
+                    y,
+                    w,
+                    h,
+                    image,
+                    radii,
+                } => doc.image(*x, *y, *w, *h, *image, *radii),
                 Item::Link { x, y, w, h, href } => {
                     if let Some(target) = link_target(href, &anchors) {
                         doc.link(*x, *y, *w, *h, target);

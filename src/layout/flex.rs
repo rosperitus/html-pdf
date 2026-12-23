@@ -498,7 +498,8 @@ impl Ctx<'_> {
             return;
         };
         for item in rects {
-            if let Item::Rect { y, h, .. } | Item::Dashed { y, h, .. } = item
+            if let Item::Rect { y, h, .. } | Item::Round { y, h, .. } | Item::Dashed { y, h, .. } =
+                item
                 && (*y + *h - b.bottom).abs() < EPS
             {
                 if (*y - b.top).abs() < EPS {

@@ -187,7 +187,9 @@ supported and drops the declaration.
 Level 3; `!important` and `inherit` work as in CSS 2.1. A rule with any other selector (pseudo-elements like `::before`,
 the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
-**Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles draw solid), `width`,
+**Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles
+draw solid), `border-radius` (circular corners, on boxes and images; borders of several colors
+or styles keep square corners), `width`,
 `height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
 `line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
@@ -221,8 +223,8 @@ footers made of HTML. Positioned boxes paint over everything else, in document o
 element with `position: relative` is not a containing block: offsets inside it count from the
 nearest positioned block.
 
-**Pages.** `@page { size; margin }` with named sizes (A3, A4, A5, B4, B5, letter, legal,
-ledger) and `landscape`. Headers and footers go in margin boxes:
+**Pages.** `@page { size; margin }` with named sizes (A3, A4, A5, A6, B4, B5, JIS-B4, JIS-B5,
+letter, legal, ledger) and `landscape`. Headers and footers go in margin boxes:
 
 ```css
 @page {

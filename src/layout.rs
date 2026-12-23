@@ -48,6 +48,20 @@ pub enum Item {
         w: f32,
         h: f32,
         image: usize,
+        /// Corner radii it is clipped to.
+        radii: [f32; 4],
+    },
+    /// A rectangle with rounded corners: top-left, top-right, bottom-right,
+    /// bottom-left radii. With `ring` (border widths top, right, bottom,
+    /// left) only the band between it and the inner edge is filled.
+    Round {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [f32; 4],
+        color: Color,
+        ring: Option<[f32; 4]>,
     },
     /// A dashed or dotted border side drawn along the rectangle's long axis.
     Dashed {
@@ -77,6 +91,7 @@ impl Item {
         let mut item = self.clone();
         match &mut item {
             Item::Rect { x, y, .. }
+            | Item::Round { x, y, .. }
             | Item::Text { x, y, .. }
             | Item::Image { x, y, .. }
             | Item::Dashed { x, y, .. }
@@ -935,7 +950,24 @@ impl<'a> Ctx<'a> {
         let deco = self.items.len();
         let bg = s.background;
         let borders: Vec<usize> = (0..4).filter(|&i| s.border_width[i] > 0.0).collect();
-        let reserved = usize::from(bg.is_some()) + borders.len();
+        let rounded = s.border_radius.iter().any(|r| *r != Size::Pt(0.0));
+        // Rounded borders of one color and solid style draw as one ring;
+        // others keep square corners.
+        let border_color = |side: usize| {
+            s.border_color
+                .get(side)
+                .copied()
+                .flatten()
+                .unwrap_or(s.color)
+        };
+        let ring = rounded
+            && !borders.is_empty()
+            && borders.iter().all(|&i| {
+                border_color(i) == border_color(borders[0])
+                    && s.border_style.get(i) == Some(&BorderStyle::Solid)
+            });
+        let border_slots = if ring { 1 } else { borders.len() };
+        let reserved = usize::from(bg.is_some()) + border_slots;
         for _ in 0..reserved {
             self.items.push(Item::Rect {
                 x: 0.0,
@@ -954,6 +986,7 @@ impl<'a> Ctx<'a> {
                 w,
                 h,
                 image,
+                radii: corner_radii(s.border_radius, w, h),
             });
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
@@ -1010,16 +1043,44 @@ impl<'a> Ctx<'a> {
 
         let (bx, bw, bh) = (x + ml, bl + pl + width + pr + br, bottom - top);
         let mut rects = Vec::with_capacity(reserved);
+        let radii = if rounded {
+            corner_radii(s.border_radius, bw, bh)
+        } else {
+            [0.0; 4]
+        };
         if let Some(color) = bg {
-            rects.push(Item::Rect {
+            rects.push(if rounded {
+                Item::Round {
+                    x: bx,
+                    y: top,
+                    w: bw,
+                    h: bh,
+                    radii,
+                    color,
+                    ring: None,
+                }
+            } else {
+                Item::Rect {
+                    x: bx,
+                    y: top,
+                    w: bw,
+                    h: bh,
+                    color,
+                }
+            });
+        }
+        if ring {
+            rects.push(Item::Round {
                 x: bx,
                 y: top,
                 w: bw,
                 h: bh,
-                color,
+                radii,
+                color: border_color(borders[0]),
+                ring: Some([bt, br, bb, bl]),
             });
         }
-        for side in borders {
+        for side in borders.into_iter().filter(|_| !ring) {
             let color = s.border_color[side].unwrap_or(s.color);
             let (x, y, w, h) = match side {
                 0 => (bx, top, bw, bt),
@@ -1407,6 +1468,7 @@ impl<'a> Ctx<'a> {
                         w,
                         h,
                         image,
+                        radii: corner_radii(self.style(p.node).border_radius, w, h),
                     });
                     self.link_item(p, pen, baseline - h, w, h);
                     pen += w;
@@ -1890,6 +1952,23 @@ fn place_lines(
     tops
 }
 
+/// Corner radii for a `w` by `h` box, percentages of the smaller side,
+/// scaled down together when adjacent ones would overlap (CSS Backgrounds §5.5).
+fn corner_radii(r: [Size; 4], w: f32, h: f32) -> [f32; 4] {
+    let r = r.map(|v| match v {
+        Size::Pt(p) => p.max(0.0),
+        Size::Percent(p) => (p * w.min(h) / 100.0).max(0.0),
+        Size::Auto => 0.0,
+    });
+    let [tl, tr, br, bl] = r;
+    let fit = |side: f32, sum: f32| if sum > side { side / sum } else { 1.0 };
+    let f = fit(w, tl + tr)
+        .min(fit(w, bl + br))
+        .min(fit(h, tl + bl))
+        .min(fit(h, tr + br));
+    r.map(|v| v * f)
+}
+
 /// `text` after `text-transform`; `word_start` says whether the text that
 /// came before ended a word, for `capitalize`.
 fn transform(text: &str, t: TextTransform, word_start: bool) -> std::borrow::Cow<'_, str> {
@@ -2206,6 +2285,38 @@ mod tests {
             panic!()
         };
         assert_eq!(*letter_spacing, 2.0);
+    }
+
+    #[test]
+    fn rounded_corners() {
+        // Overlapping radii shrink together; percentages use the shorter side.
+        assert_eq!(corner_radii([Size::Pt(30.0); 4], 40.0, 100.0), [20.0; 4]);
+        assert_eq!(
+            corner_radii([Size::Percent(50.0); 4], 40.0, 100.0),
+            [20.0; 4]
+        );
+        let l = lay(
+            "<div style='border: 2pt solid red; border-radius: 6pt; background: blue; height: 20pt'></div>\
+             <div style='border: 2pt solid red; border-left-color: green; border-radius: 6pt'></div>",
+            200.0,
+        );
+        let rounds: Vec<(Option<[f32; 4]>, [f32; 4])> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Round { ring, radii, .. } => Some((*ring, *radii)),
+                _ => None,
+            })
+            .collect();
+        // Background and one ring for the one-color border.
+        assert_eq!(rounds, [(None, [6.0; 4]), (Some([2.0; 4]), [6.0; 4])]);
+        // Two border colors: square sides.
+        let rects = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rect { .. }))
+            .count();
+        assert_eq!(rects, 4);
     }
 
     #[test]

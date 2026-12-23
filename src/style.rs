@@ -30,6 +30,8 @@ pub struct Style {
     /// `None` is `currentColor`.
     pub border_color: [Option<Color>; 4],
     pub border_style: [BorderStyle; 4],
+    /// Top-left, top-right, bottom-right, bottom-left.
+    pub border_radius: [Size; 4],
     pub width: Size,
     pub height: Size,
     pub float: Side,
@@ -128,6 +130,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
+            border_radius: [Size::Pt(0.0); 4],
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -176,6 +179,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
+            border_radius: [Size::Pt(0.0); 4],
             width: Size::Auto,
             height: Size::Auto,
             float: Side::None,
@@ -642,6 +646,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Clear(c) => s.clear = *c,
         Decl::Position(p) => s.position = *p,
         Decl::Inset(side, l) => set(&mut s.inset, *side, size(*l)),
+        Decl::BorderRadius(corner, l) => set(&mut s.border_radius, *corner, size(*l)),
         Decl::MinWidth(l) => s.min_width = size(*l),
         Decl::MaxWidth(l) => s.max_width = size(*l),
         Decl::MinHeight(l) => s.min_height = size(*l),
