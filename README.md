@@ -172,6 +172,11 @@ Old presentational attributes act as author rules of lowest priority, as in brow
 `cellpadding` and `cellspacing` on tables, `align` on blocks and `<font color>`. That is
 enough for HTML email templates and other old table layouts.
 
+**Generated content.** `::before` and `::after` (also with one colon) with `content` made of
+strings and `attr(name)`; they take any other property, so `content: ""; display: block;
+clear: both` clears floats. Counters other than the page ones in margin boxes are not
+supported. Other pseudo-elements (`::first-line`, `::marker`) drop their rules.
+
 **Variables and calc.** Custom properties (`--brand: #1a4d8f`) inherit and are used with
 `var(--brand)` or `var(--brand, fallback)` in any property, shorthands included; a variable
 may refer to others, and cycles or missing variables without a fallback drop the

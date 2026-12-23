@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::css::{
-    self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Decl,
+    self, Align, AttrOp, AttrSel, BorderStyle, Break, Color, Combinator, Compound, Content, Decl,
     Decoration, Display, FlexDirection, FontWeight, GridPlacement, GridTemplate, Hyphens, Justify,
-    Length, LineHeight, ListStyle, PageRule, Position, Pseudo, Selector, Sheet, Side, TextAlign,
-    TextTransform, Track, TrackSize, VerticalAlign, WhiteSpace,
+    Length, LineHeight, ListStyle, PageRule, Position, Pseudo, PseudoElement, Selector, Sheet,
+    Side, TextAlign, TextTransform, Track, TrackSize, VerticalAlign, WhiteSpace,
 };
-use crate::html::{self, Dom, Element, NodeData};
+use crate::html::{self, Dom, Element, Node, NodeData};
 use crate::layout::Resolve;
 
 /// A computed length: absolute, or a percentage the layout resolves.
@@ -64,6 +64,8 @@ pub struct Style {
     pub decoration: Decoration,
     pub white_space: WhiteSpace,
     pub hyphens: Hyphens,
+    /// `content` of a `::before`/`::after` box; `None` generates none.
+    pub content: Option<Rc<[Content]>>,
     /// Custom properties, inherited, with their own `var()`s resolved.
     pub vars: Option<Rc<Vars>>,
     pub break_before: Break,
@@ -156,6 +158,7 @@ impl Style {
             decoration: Decoration::default(),
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
+            content: None,
             vars: None,
             break_before: Break::Auto,
             break_after: Break::Auto,
@@ -197,6 +200,7 @@ impl Style {
             break_inside: Break::Auto,
             vertical_align: VerticalAlign::Baseline,
             flex: FlexStyle::default(),
+            content: None,
             ..parent.clone()
         }
     }
@@ -206,6 +210,65 @@ pub struct Styled {
     /// One per DOM node; text nodes carry their parent's style.
     pub styles: Vec<Style>,
     pub page: PageRule,
+    /// `::before` and `::after` boxes to insert: element, which, style.
+    pub pseudos: Vec<(usize, PseudoElement, Style)>,
+}
+
+/// Adds the `::before` and `::after` boxes of `styled` to `dom` as elements
+/// holding their text, first or last among the children, and their styles
+/// to `styled.styles`.
+pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled) {
+    for (id, which, style) in std::mem::take(&mut styled.pseudos) {
+        let Some(content) = style.content.clone() else {
+            continue;
+        };
+        let attr = |name: &str| {
+            dom.element(id)
+                .and_then(|e| e.attr(name))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let text: String = content
+            .iter()
+            .map(|c| match c {
+                Content::Text(t) => t.clone(),
+                Content::Attr(name) => attr(name),
+                Content::Page | Content::Pages => String::new(),
+            })
+            .collect();
+        let tag = match which {
+            PseudoElement::Before => "::before",
+            PseudoElement::After => "::after",
+        };
+        let el = dom.nodes.len();
+        let mut children = Vec::new();
+        if !text.is_empty() {
+            children.push(el + 1);
+        }
+        dom.nodes.push(Node {
+            parent: Some(id),
+            children,
+            data: NodeData::Element(Element {
+                tag: tag.to_owned(),
+                attrs: Vec::new(),
+            }),
+        });
+        styled.styles.push(style.clone());
+        if !text.is_empty() {
+            dom.nodes.push(Node {
+                parent: Some(el),
+                children: Vec::new(),
+                data: NodeData::Text(text),
+            });
+            styled.styles.push(style);
+        }
+        if let Some(parent) = dom.nodes.get_mut(id) {
+            match which {
+                PseudoElement::Before => parent.children.insert(0, el),
+                PseudoElement::After => parent.children.push(el),
+            }
+        }
+    }
 }
 
 const UA: &str = "
@@ -294,12 +357,31 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
     let mut root_font_size = INITIAL_FONT_SIZE;
     let tree = Tree::new(dom);
     let mut styles: Vec<Style> = Vec::with_capacity(dom.nodes.len());
+    // Only these rules can style ::before and ::after.
+    let pseudo_rules: Vec<usize> = (0..sheet.rules.len())
+        .filter(|&i| {
+            sheet
+                .rules
+                .get(i)
+                .is_some_and(|r| r.selectors.iter().any(|s| s.element.is_some()))
+        })
+        .collect();
+    let mut pseudos = Vec::new();
     for (id, node) in dom.nodes.iter().enumerate() {
         // Parents precede children in the arena, so the parent is already styled.
         let parent = node.parent.and_then(|p| styles.get(p)).unwrap_or(&initial);
         let style = match &node.data {
             NodeData::Element(el) => {
                 let s = compute(&tree, id, el, parent, &sheet, ua_rules, root_font_size);
+                if !pseudo_rules.is_empty() {
+                    for which in [PseudoElement::Before, PseudoElement::After] {
+                        let rules = (&sheet, pseudo_rules.as_slice());
+                        if let Some(p) = compute_pseudo(&tree, id, &s, rules, which, root_font_size)
+                        {
+                            pseudos.push((id, which, p));
+                        }
+                    }
+                }
                 if id == html::HTML {
                     root_font_size = s.font_size;
                 }
@@ -312,6 +394,7 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
     Styled {
         styles,
         page: sheet.page,
+        pseudos,
     }
 }
 
@@ -337,7 +420,7 @@ fn compute(
         let Some(spec) = rule
             .selectors
             .iter()
-            .filter(|s| matches(tree, id, s))
+            .filter(|s| s.element.is_none() && matches(tree, id, s))
             .map(|s| s.specificity)
             .max()
         else {
@@ -365,6 +448,46 @@ fn compute(
 /// CSS for the presentational attributes of `el` (WHATWG HTML §15.3):
 /// `bgcolor`, `align`, `valign`, `width`, `height`, `nowrap`, and on tables
 /// `border`, `cellpadding` and `cellspacing`, which also style the cells.
+/// Style of the `which` box of element `id` styled `parent`, when rules give
+/// it a `content` and it is displayed.
+fn compute_pseudo(
+    tree: &Tree,
+    id: usize,
+    parent: &Style,
+    (sheet, rules): (&Sheet, &[usize]),
+    which: PseudoElement,
+    rem: f32,
+) -> Option<Style> {
+    if parent.display == Display::None {
+        return None;
+    }
+    let mut matched: Vec<((bool, u32, usize), &Decl)> = Vec::new();
+    for &order in rules {
+        let Some(rule) = sheet.rules.get(order) else {
+            continue;
+        };
+        let Some(spec) = rule
+            .selectors
+            .iter()
+            .filter(|s| s.element == Some(which) && matches(tree, id, s))
+            .map(|s| s.specificity)
+            .max()
+        else {
+            continue;
+        };
+        for (decl, important) in &rule.decls {
+            matched.push(((*important, spec, order), decl));
+        }
+    }
+    if matched.is_empty() {
+        return None;
+    }
+    matched.sort_by_key(|(key, _)| *key);
+    let decls: Vec<&Decl> = matched.into_iter().map(|(_, d)| d).collect();
+    let s = computed(parent, &decls, rem);
+    (s.content.is_some() && s.display != Display::None).then_some(s)
+}
+
 fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
     let mut css = String::new();
     let mut add = |prop: &str, value: &str| {
@@ -635,6 +758,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
             }
         }
         Decl::BorderStyle(..) | Decl::Custom(..) | Decl::Var(..) => {}
+        Decl::Content(c) => s.content = c.clone(),
         Decl::BorderColor(side, c) => {
             if let Some(slot) = s.border_color.get_mut(*side) {
                 *slot = *c;
@@ -987,7 +1111,7 @@ fn pseudo_matches(tree: &Tree, id: usize, el: &Element, p: &Pseudo) -> bool {
             )
         }),
         Pseudo::Link => matches!(el.tag.as_str(), "a" | "area") && el.attr("href").is_some(),
-        Pseudo::Never => false,
+        Pseudo::Never | Pseudo::Element(_) => false,
         Pseudo::Not(inner) => !compound_matches(tree, id, inner),
     }
 }

@@ -2044,8 +2044,9 @@ mod tests {
 
     fn paged(src: &str, width: f32, page_h: f32) -> Layout {
         let fonts = [Font::new(NOTO).unwrap()];
-        let dom = html::parse(src);
-        let styled = style::cascade(&dom, &|_| None);
+        let mut dom = html::parse(src);
+        let mut styled = style::cascade(&dom, &|_| None);
+        style::insert_pseudos(&mut dom, &mut styled);
         layout(&dom, &styled.styles, &fonts, width, page_h, &|_| None)
     }
 
@@ -2317,6 +2318,47 @@ mod tests {
             .filter(|i| matches!(i, Item::Rect { .. }))
             .count();
         assert_eq!(rects, 4);
+    }
+
+    #[test]
+    fn before_and_after() {
+        let l = lay(
+            r#"<style>
+              .sum::after { content: "\00a0₽"; color: red }
+              q::before { content: "«" } q::after { content: '»' }
+              a[href]::after { content: " (" attr(href) ")" }
+              .row::after { content: ""; display: block; clear: both }
+              .gone::before { content: none }
+              p::first-line { color: red }
+            </style>
+            <p><span class="sum">1 250</span> <q>Цитата</q> <a href="x.html">ссылка</a></p>
+            <div class="row"><div style="float: left; height: 40pt; width: 10pt"></div></div>
+            <p class="gone">После</p>"#,
+            400.0,
+        );
+        let t: Vec<&str> = texts(&l).iter().map(|t| t.2).collect();
+        assert_eq!(
+            t,
+            [
+                "1 250",
+                "\u{a0}₽",
+                " ",
+                "«",
+                "Цитата",
+                "»",
+                " ",
+                "ссылка",
+                " (x.html)",
+                "После"
+            ]
+        );
+        // The clearing ::after box puts the next paragraph below the float.
+        let after = texts(&l)
+            .iter()
+            .find(|t| t.2 == "После")
+            .map(|t| t.1)
+            .unwrap();
+        assert!(after > 40.0, "{after}");
     }
 
     #[test]

@@ -52,6 +52,8 @@ pub struct MarginBox {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
     Text(String),
+    /// `attr(name)`: the element's attribute, in `::before` and `::after`.
+    Attr(String),
     /// `counter(page)`
     Page,
     /// `counter(pages)`
@@ -62,6 +64,14 @@ pub struct Selector {
     /// Compounds left to right, each with the combinator that joins it to the previous one.
     pub parts: Vec<(Combinator, Compound)>,
     pub specificity: u32,
+    /// `::before` or `::after`: the rule styles that box of the element.
+    pub element: Option<PseudoElement>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PseudoElement {
+    Before,
+    After,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,6 +138,8 @@ pub enum Pseudo {
     /// `:hover` and other interaction states.
     Never,
     Not(Box<Compound>),
+    /// `::before` / `::after` while parsing; moved to [`Selector::element`].
+    Element(PseudoElement),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -362,6 +374,8 @@ pub enum Decl {
     GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
+    /// `content`; `None` is `normal` or `none`: no `::before`/`::after` box.
+    Content(Option<Rc<[Content]>>),
     /// A custom property `--name: value`.
     Custom(Rc<str>, Rc<str>),
     /// A property whose value uses `var()`: parsed once the variables of
@@ -592,6 +606,7 @@ fn parse_page(body: &str, page: &mut PageRule) {
         ) {
             let mut decls = Vec::new();
             parse_decls(inner, &mut decls);
+            decls.retain(|(d, _)| !matches!(d, Decl::Content(_)));
             let content = split_top(inner, |c| c == ';')
                 .into_iter()
                 .filter_map(|d| d.split_once(':'))
@@ -682,7 +697,13 @@ fn content(value: &str) -> Vec<Content> {
                 match word.as_str() {
                     "counter(page)" => out.push(Content::Page),
                     "counter(pages)" => out.push(Content::Pages),
-                    _ => {}
+                    w => {
+                        if let Some(name) =
+                            w.strip_prefix("attr(").and_then(|n| n.strip_suffix(')'))
+                        {
+                            out.push(Content::Attr(name.trim().to_owned()));
+                        }
+                    }
                 }
             }
             _ => {}
@@ -766,12 +787,34 @@ pub(crate) fn parse_selector(s: &str) -> Option<Selector> {
     if parts.is_empty() {
         return None;
     }
+    // A pseudo-element may only end the selector.
+    let is_element = |p: &Pseudo| matches!(p, Pseudo::Element(_));
+    let last = parts.len() - 1;
+    let mut element = None;
+    for (i, (_, k)) in parts.iter_mut().enumerate() {
+        if let Some(at) = k.pseudos.iter().position(is_element) {
+            if i != last || at + 1 != k.pseudos.len() || element.is_some() {
+                return None;
+            }
+            if let Some(Pseudo::Element(e)) = k.pseudos.pop() {
+                element = Some(e);
+            }
+        }
+        if k.pseudos.iter().any(is_element) {
+            return None;
+        }
+    }
     let [ids, classes, tags] = parts
         .iter()
         .map(|(_, k)| specificity(k))
         .fold([0u32; 3], |a, b| [a[0] + b[0], a[1] + b[1], a[2] + b[2]]);
+    let tags = tags + u32::from(element.is_some());
     let specificity = ids.min(255) << 16 | classes.min(255) << 8 | tags.min(255);
-    Some(Selector { parts, specificity })
+    Some(Selector {
+        parts,
+        specificity,
+        element,
+    })
 }
 
 /// Ids, classes (with attributes and pseudo-classes) and tags in one compound.
@@ -870,8 +913,15 @@ fn attr_selector(chars: &mut Peekable<Chars>) -> Option<AttrSel> {
 
 /// A pseudo-class after its `:`.
 fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
-    // Pseudo-elements (`::before`) generate content this engine does not draw.
+    let double = chars.next_if_eq(&':').is_some();
     let name = ident(chars).to_ascii_lowercase();
+    match name.as_str() {
+        "before" => return Some(Pseudo::Element(PseudoElement::Before)),
+        "after" => return Some(Pseudo::Element(PseudoElement::After)),
+        // Other pseudo-elements generate nothing this engine draws.
+        _ if double => return None,
+        _ => {}
+    }
     let arg = if chars.peek() == Some(&'(') {
         chars.next();
         let mut depth = 1;
@@ -918,7 +968,9 @@ fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
             while let Some(c) = inner.next() {
                 simple(c, &mut inner, &mut k)?;
             }
-            if k == Compound::default() && a.trim() != "*" {
+            if (k == Compound::default() && a.trim() != "*")
+                || k.pseudos.iter().any(|p| matches!(p, Pseudo::Element(_)))
+            {
                 return None;
             }
             Pseudo::Not(Box::new(k))
@@ -992,6 +1044,22 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             continue;
         };
         let name = name.trim().to_ascii_lowercase();
+        if name == "content" {
+            // Strings keep their case.
+            let raw = value.trim();
+            let (raw, important) = match raw.rfind('!') {
+                Some(bang) if raw[bang + 1..].trim().eq_ignore_ascii_case("important") => {
+                    (raw[..bang].trim_end(), true)
+                }
+                _ => (raw, false),
+            };
+            let parsed = match raw.to_ascii_lowercase().as_str() {
+                "normal" | "none" => None,
+                _ => Some(Rc::from(content(raw))),
+            };
+            out.push((Decl::Content(parsed), important));
+            continue;
+        }
         let mut value = value.trim().to_ascii_lowercase();
         let mut important = false;
         if let Some(bang) = value.rfind('!')
@@ -2334,8 +2402,10 @@ mod tests {
             "a > > b",
             "a + ~ b",
             ".",
-            "p::before",
-            "p:before",
+            "p::first-line",
+            "p::before span",
+            "p::before:first-child",
+            "p:not(::before)",
             "p:bogus",
             "p:nth-child(2n1)",
             "p:not()",
@@ -2347,6 +2417,14 @@ mod tests {
             ".a p",
         ] {
             assert_eq!(parse_selector(bad).is_some(), bad == ".a p", "{bad:?}");
+        }
+        for (s, want) in [
+            ("p::before", Some(PseudoElement::Before)),
+            ("p:after", Some(PseudoElement::After)),
+            (".a > b::after", Some(PseudoElement::After)),
+            ("p", None),
+        ] {
+            assert_eq!(parse_selector(s).unwrap().element, want, "{s}");
         }
         // Attributes and pseudo-classes count as classes; :not() as its argument.
         let spec = |s| parse_selector(s).unwrap().specificity;

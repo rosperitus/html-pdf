@@ -77,6 +77,7 @@ fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
             css::Content::Text(t) => t.clone(),
             css::Content::Page => page.to_string(),
             css::Content::Pages => pages.to_string(),
+            css::Content::Attr(_) => String::new(),
         })
         .collect()
 }
@@ -113,10 +114,11 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     if opts.fonts.is_empty() {
         return Err(Error::Font("no fonts given".into()));
     }
-    let dom = html::parse(html);
+    let mut dom = html::parse(html);
     let none = |_: &str| None;
     let resolve: layout::Resolve = opts.resources.as_deref().unwrap_or(&none);
-    let styled = style::cascade(&dom, resolve);
+    let mut styled = style::cascade(&dom, resolve);
+    style::insert_pseudos(&mut dom, &mut styled);
     let (pw, ph) = styled.page.size.unwrap_or(opts.page_size);
     let [mt, mr, mb, ml] = std::array::from_fn(|i| {
         let along = if i % 2 == 0 { ph } else { pw };
