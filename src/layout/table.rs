@@ -602,7 +602,8 @@ impl Ctx<'_> {
             }
             .max(0.0);
             let (dx, dy) = (l.x + l.inset.0, top + l.inset.1 + offset);
-            self.items.extend(l.items.iter().map(|i| i.shifted(dx, dy)));
+            self.items
+                .extend(l.items.iter().map(|i| i.clone().shifted(dx, dy)));
         }
     }
 }

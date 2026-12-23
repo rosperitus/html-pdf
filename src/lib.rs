@@ -425,13 +425,13 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         .iter()
         .filter(|i| !matches!(i, Item::Anchor { .. } | Item::Heading { .. }))
         .take(per_page)
-        .map(|i| i.shifted(ml, mt))
+        .map(|i| i.clone().shifted(ml, mt))
         .collect();
     if !fixed.is_empty() {
         for (p, page) in pages.iter_mut().enumerate() {
             // The first page's area may start lower.
             let dy = if p == 0 { mt0 - mt } else { 0.0 };
-            page.extend(fixed.iter().map(|i| i.shifted(0.0, dy)));
+            page.extend(fixed.iter().map(|i| i.clone().shifted(0.0, dy)));
         }
     }
     // `@page :left` / `:right` / `:first` left margins move the page area.
@@ -440,7 +440,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         let dx = side_margins(&styled.page, p, (ml, mr), pw).0 - ml;
         if dx != 0.0 {
             for item in items.iter_mut() {
-                *item = item.shifted(dx, 0.0);
+                item.shift(dx, 0.0);
             }
         }
     }
