@@ -694,30 +694,131 @@ mod tests {
         );
     }
 
-    #[test]
-    fn structural_and_attribute_selectors() {
-        let src = r##"<style>
-            li:first-child, li:nth-child(2n+4), li:last-child:not(.keep) { color: red }
-            p + p, h1 ~ em, [data-k^="ab"], a:link, td:only-child, i:empty, b:nth-last-of-type(2),
-            span:hover, html:root > body > s { color: red }
-        </style>
-        <ul><li id=l1>1</li><li id=l2>2</li><li id=l3>3</li><li id=l4>4</li><li id=l5 class=keep>5</li></ul>
-        <ul><li id=m1>1</li><!-- --><li id=m2>2</li></ul>
-        <p id=p1>a</p><p id=p2>b</p><h1>h</h1><div></div><em id=e1>e</em>
-        <i id=k1 data-k="abc">x</i><i id=k2 data-k="xab"></i> <i id=k3> </i>
-        <a id=a1 href="#">a</a><a id=a2>a</a><span id=s1>s</span>
-        <table><tr><td id=t1>1</td></tr><tr><td id=t2>1</td><td>2</td></tr></table>
-        <div><b id=b1>1</b><u></u><b id=b2>2</b><b id=b3>3</b></div><s id=r1>s</s>"##;
-        let red = |id| style_of(src, id).color.r == 255;
-        let hit = [
-            "l1", "l4", "m1", "m2", "p2", "e1", "k1", "k2", "a1", "t1", "b2", "r1",
-        ];
-        let miss = ["l2", "l3", "l5", "p1", "k3", "a2", "s1", "t2", "b1", "b3"];
-        for id in hit {
-            assert!(red(id), "{id} should match");
+    /// Matches `sel` against every element of `src`: exactly those marked
+    /// `data-match` must match.
+    fn check(sel: &str, src: &str) {
+        let dom = html::parse(src);
+        let tree = Tree::new(&dom);
+        let selector = css::parse_selector(sel).unwrap_or_else(|| panic!("{sel:?} parses"));
+        for id in 0..dom.nodes.len() {
+            if let Some(el) = dom.element(id) {
+                let want = el.attr("data-match").is_some();
+                assert_eq!(
+                    matches(&tree, id, &selector),
+                    want,
+                    "{sel:?} on <{} {:?}>",
+                    el.tag,
+                    el.attrs
+                );
+            }
         }
-        for id in miss {
-            assert!(!red(id), "{id} should not match");
+    }
+
+    #[test]
+    fn selector_matching() {
+        let cases = [
+            // Combinators
+            (
+                "h2 + p",
+                "<h2></h2><p data-match></p><p></p>
+                 <div><h2></h2> text <p data-match></p></div><h2></h2><i></i><p></p>",
+            ),
+            (
+                "h2 ~ p",
+                "<p></p><h2></h2><i></i><p data-match></p><div><p></p></div><p data-match></p>",
+            ),
+            (
+                "li + li > b",
+                "<ul><li><b></b></li><li><b data-match></b><i><b></b></i></li></ul>",
+            ),
+            ("head + body", "<body data-match>"),
+            // Attributes
+            (
+                "[title]",
+                "<i title data-match></i><i title='' data-match></i><i></i>",
+            ),
+            ("[data-x='']", "<i data-x data-match></i><i data-x=y></i>"),
+            (
+                "[lang|=ru]",
+                "<i lang=ru data-match></i><i lang=ru-RU data-match></i><i lang=rus></i>",
+            ),
+            (
+                "[class~=b]",
+                "<i class='a b c' data-match></i><i class=ab></i>",
+            ),
+            (
+                "a[href^='http'][href$=\".pdf\"]",
+                "<a href='https://x/a.pdf' data-match></a><a href='/a.pdf'></a><a href='http://x'></a>",
+            ),
+            (
+                "[href*=xam]",
+                "<a href='example' data-match></a><a href='ex'></a>",
+            ),
+            ("[data-x^='']", "<i data-x></i><i data-x=y></i>"),
+            // Structural pseudo-classes; text and comments are not elements.
+            (
+                "body :first-child",
+                "<div data-match>text<p data-match></p><!-- c --><p></p></div>",
+            ),
+            (
+                "body :last-child",
+                "<div data-match><p></p><p data-match></p> text </div>",
+            ),
+            (
+                "div :only-child",
+                "<div><p><b data-match></b></p><p></p></div>",
+            ),
+            (
+                "div > :nth-child(2n+1)",
+                "<div><p data-match></p><p></p><i data-match></i><p></p><p data-match></p></div>",
+            ),
+            (
+                "div > :nth-child(-n + 2)",
+                "<div><p data-match></p><p data-match></p><p></p></div>",
+            ),
+            (
+                "div > :nth-child(even)",
+                "<div><p></p><p data-match></p><p></p><p data-match></p></div>",
+            ),
+            (
+                "div > :nth-last-child(2)",
+                "<div><p></p><p data-match></p><p></p></div>",
+            ),
+            (
+                "div > p:nth-of-type(2)",
+                "<div><i></i><p></p><i></i><p data-match></p><p></p></div>",
+            ),
+            (
+                "div > p:last-of-type",
+                "<div><p></p><p data-match></p><i></i></div>",
+            ),
+            (
+                "div > p:only-of-type",
+                "<div><i></i><p data-match></p><i></i></div><div><p></p><p></p></div>",
+            ),
+            ("body:nth-child(2)", "<body data-match>"),
+            (":root", "<html data-match>"),
+            (
+                "i:empty",
+                "<i data-match></i><i> </i><i><b></b></i><i data-match><!-- c --></i>",
+            ),
+            // Links and interaction states
+            ("a:link", "<a href=x data-match></a><a></a>"),
+            (":any-link", "<a href data-match></a>"),
+            ("a:hover, a:visited", "<a href=x></a>"),
+            // Negation and compounds
+            ("p:not(.x)", "<p data-match></p><p class=x></p><i></i>"),
+            ("div > :not(p)", "<div><p></p><i data-match></i></div>"),
+            (".a.b", "<i class='b a' data-match></i><i class=a></i>"),
+            (
+                "i#x.y",
+                "<i id=x class=y data-match></i><i id=x></i><b id=x class=y></b>",
+            ),
+        ];
+        for (sel, src) in cases {
+            for one in sel.split(", ") {
+                check(one, src);
+            }
         }
     }
 

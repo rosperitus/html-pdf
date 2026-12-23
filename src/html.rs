@@ -96,6 +96,8 @@ const SCOPE: &[&str] = &["table", "td", "th", "caption", "html", "button"];
 /// `html` and `body` always exist at these ids, as a browser would imply them.
 pub const HTML: usize = 1;
 pub const BODY: usize = 2;
+/// Always present, as in browsers, so `body` is the second child of `html`.
+const HEAD: usize = 3;
 /// Stack depth of document, html and body; never popped.
 const FIXED: usize = 3;
 const MAX_DEPTH: usize = 256;
@@ -117,8 +119,9 @@ pub fn parse(src: &str) -> Dom {
                     children: vec![HTML],
                     data: NodeData::Document,
                 },
-                element(0, "html", vec![BODY]),
+                element(0, "html", vec![HEAD, BODY]),
                 element(HTML, "body", Vec::new()),
+                element(HTML, "head", Vec::new()),
             ],
         },
         stack: vec![0, HTML, BODY],
@@ -331,20 +334,10 @@ impl Builder {
                 self.stack.truncate(FIXED);
                 return self.merge(BODY, attrs);
             }
-            // Head goes first in <html>, before the implied body.
             "head" => {
-                let id = self.dom.nodes.len();
-                let data = NodeData::Element(Element { tag, attrs });
-                self.dom.nodes.push(Node {
-                    parent: Some(HTML),
-                    children: Vec::new(),
-                    data,
-                });
-                if let Some(html) = self.dom.nodes.get_mut(HTML) {
-                    html.children.insert(0, id);
-                }
+                self.merge(HEAD, attrs);
                 self.stack.truncate(FIXED);
-                self.stack.push(id);
+                self.stack.push(HEAD);
                 return;
             }
             "li" => self.close_nearest(&["li"], &["ul", "ol", "table", "td", "th"]),
@@ -561,7 +554,7 @@ mod tests {
 
     #[test]
     fn implied_html_and_body() {
-        assert_eq!(dump(&parse("x"), 0), r#"html(body("x"))"#);
+        assert_eq!(dump(&parse("x"), 0), r#"html(head body("x"))"#);
         assert_eq!(
             dump(
                 &parse("<html lang=ru><head><title>t</title></head><body class=a>x</body></html>y"),
@@ -605,7 +598,7 @@ mod tests {
     #[test]
     fn attributes() {
         let dom = parse(r#"<A HREF="x&amp;y" class='a b' checked id=main data-x = 1 href=dup>"#);
-        let el = dom.element(3).unwrap();
+        let el = dom.element(HEAD + 1).unwrap();
         assert_eq!(el.tag, "a");
         assert_eq!(
             el.attrs,
@@ -653,6 +646,7 @@ mod tests {
         assert!(
             deep.nodes
                 .iter()
+                .skip(HEAD + 1)
                 .all(|n| n.children.len() <= 1 || n.children.len() > 700)
         );
         for junk in [

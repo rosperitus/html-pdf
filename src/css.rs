@@ -576,7 +576,7 @@ fn page_size(value: &str) -> Option<Option<(f32, f32)>> {
     }))
 }
 
-fn parse_selector(s: &str) -> Option<Selector> {
+pub(crate) fn parse_selector(s: &str) -> Option<Selector> {
     let mut parts = Vec::new();
     let mut comb = Combinator::Descendant;
     let mut cur: Option<Compound> = None;
