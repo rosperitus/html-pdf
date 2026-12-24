@@ -934,22 +934,20 @@ impl<'a> Ctx<'a> {
         }
         flow.resolve();
         let mut top = flow.y;
-        let (items0, floats0, positioned0, pending0) = (
-            self.items.len(),
-            self.floats.len(),
-            self.positioned.len(),
-            self.pending.len(),
-        );
+        let (items0, positioned0, pending0) =
+            (self.items.len(), self.positioned.len(), self.pending.len());
         // Lays the content out in columns `colh` tall, as pages: its items and height.
         let lay = |cx: &mut Self, colh: f32| {
             let mut sub = Flow {
                 page_h: colh,
                 ..Flow::default()
             };
+            // Outer floats sit at page coordinates; the columns start at 0.
+            let outer = std::mem::take(&mut cx.floats);
             cx.children(id, 0.0, cw, &mut sub);
             sub.resolve();
             let items = cx.items.split_off(items0.min(cx.items.len()));
-            cx.floats.truncate(floats0);
+            cx.floats = outer;
             cx.positioned.truncate(positioned0);
             cx.pending.truncate(pending0);
             (items, sub.y)
@@ -4907,6 +4905,15 @@ mod tests {
         );
         // Every line is drawn once.
         assert_eq!(t.len(), 40);
+        // A float above the columns does not narrow their lines.
+        let l = lay(
+            &format!(
+                "{BODY}<div style='float: left; width: 250pt; height: 50pt'></div>\
+                 <div style='clear: both; height: 100pt'></div><div style='columns: 2'>one two three</div>"
+            ),
+            300.0,
+        );
+        assert_eq!(texts(&l).len(), 1, "{:?}", texts(&l));
     }
 
     #[test]
