@@ -130,6 +130,9 @@ pub enum BgSize {
     Contain,
 }
 
+/// `text-shadow` offsets across and down, with their colors.
+pub type TextShadows = Rc<[([Length; 2], Option<Color>)]>;
+
 /// `string-set` names with the `content` they take.
 pub type StringSets = Rc<[(String, Vec<Content>)]>;
 
@@ -411,6 +414,20 @@ pub enum LineHeight {
 pub struct Decoration {
     pub underline: bool,
     pub line_through: bool,
+    pub overline: bool,
+    /// `text-decoration-style`; wavy draws solid.
+    pub style: DecorationStyle,
+    /// `text-decoration-color`; the text color when `None`.
+    pub color: Option<Color>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
 }
 
 /// A longhand declaration. Sides are indexed top, right, bottom, left.
@@ -464,6 +481,12 @@ pub enum Decl {
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
     WordSpacing(Length),
+    /// `text-decoration-line`: underline, line-through, overline.
+    DecorationLine([bool; 3]),
+    DecorationStyle(DecorationStyle),
+    DecorationColor(Option<Color>),
+    /// `text-shadow`: offsets across and down, and colors.
+    TextShadow(Option<TextShadows>),
     /// `list-style-position: inside`.
     ListInside(bool),
     BgImage(Option<Rc<BgImage>>),
@@ -1722,16 +1745,49 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 l => l,
             },
         })),
-        "text-decoration" | "text-decoration-line" => {
+        "text-decoration" => {
             let mut d = Decoration::default();
             for t in &tokens {
-                match *t {
-                    "underline" => d.underline = true,
-                    "line-through" => d.line_through = true,
-                    _ => {}
+                if let Some(c) = color(t) {
+                    d.color = Some(c);
+                } else if let Some(st) = decoration_style(t) {
+                    d.style = st;
+                } else {
+                    match *t {
+                        "underline" => d.underline = true,
+                        "line-through" => d.line_through = true,
+                        "overline" => d.overline = true,
+                        _ => {}
+                    }
                 }
             }
             one(Decl::Decoration(d))
+        }
+        "text-decoration-line" => {
+            let lines = ["underline", "line-through", "overline"].map(|l| tokens.contains(&l));
+            one(Decl::DecorationLine(lines))
+        }
+        "text-decoration-style" => one(Decl::DecorationStyle(decoration_style(value)?)),
+        "text-decoration-color" if value == "currentcolor" => one(Decl::DecorationColor(None)),
+        "text-decoration-color" => one(Decl::DecorationColor(Some(color(value)?))),
+        "text-shadow" => {
+            if value == "none" {
+                return one(Decl::TextShadow(None));
+            }
+            // ponytail: blur is ignored; each shadow is a sharp copy of the text
+            let shadows: Vec<([Length; 2], Option<Color>)> = split_top(value, |c| c == ',')
+                .into_iter()
+                .map(|one| {
+                    let parts = split_ws(one.trim());
+                    let lengths: Vec<Length> = parts.iter().filter_map(|t| length(t)).collect();
+                    let colors: Vec<Color> = parts.iter().filter_map(|t| color(t)).collect();
+                    let ok = (2..=3).contains(&lengths.len())
+                        && colors.len() <= 1
+                        && lengths.len() + colors.len() == parts.len();
+                    ok.then(|| ([lengths[0], lengths[1]], colors.first().copied()))
+                })
+                .collect::<Option<_>>()?;
+            one(Decl::TextShadow(Some(Rc::from(shadows))))
         }
         "hyphens" | "-webkit-hyphens" => one(Decl::Hyphens(match value {
             "none" => Hyphens::None,
@@ -2724,6 +2780,16 @@ fn bg_repeat(v: &str) -> Option<[bool; 2]> {
         }
         _ => None,
     }
+}
+
+fn decoration_style(v: &str) -> Option<DecorationStyle> {
+    Some(match v {
+        "solid" | "wavy" => DecorationStyle::Solid,
+        "double" => DecorationStyle::Double,
+        "dotted" => DecorationStyle::Dotted,
+        "dashed" => DecorationStyle::Dashed,
+        _ => return None,
+    })
 }
 
 fn split_ws(v: &str) -> Vec<&str> {

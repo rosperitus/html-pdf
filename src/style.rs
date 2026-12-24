@@ -82,6 +82,8 @@ pub struct Style {
     /// From `overflow-wrap` and `word-break`: `Some(true)` for `break-all`.
     pub word_break: Option<bool>,
     pub decoration: Decoration,
+    /// Offsets and colors of `text-shadow` copies, first on top.
+    pub text_shadow: Option<Rc<[(f32, f32, Color)]>>,
     pub white_space: WhiteSpace,
     pub hyphens: Hyphens,
     /// `content` of a `::before`/`::after` box; `None` generates none.
@@ -195,6 +197,7 @@ impl Style {
             word_spacing: 0.0,
             word_break: None,
             decoration: Decoration::default(),
+            text_shadow: None,
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
             content: None,
@@ -592,6 +595,7 @@ h1, h2, h3, h4, h5, h6 { break-after: avoid }
 i, em, cite, var, dfn, address { font-style: italic }
 u, ins, a { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
+abbr[title] { text-decoration: underline dotted }
 a { color: #0000ee }
 pre, code, kbd, samp, tt { font-family: monospace }
 sub { vertical-align: sub; font-size: smaller }
@@ -1257,6 +1261,22 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::WordSpacing(l) => s.word_spacing = abs(*l, em, rem),
         Decl::WordBreak(b) => s.word_break = *b,
         Decl::Decoration(d) => s.decoration = *d,
+        Decl::DecorationLine([u, l, o]) => {
+            (
+                s.decoration.underline,
+                s.decoration.line_through,
+                s.decoration.overline,
+            ) = (*u, *l, *o);
+        }
+        Decl::DecorationStyle(st) => s.decoration.style = *st,
+        Decl::DecorationColor(c) => s.decoration.color = *c,
+        Decl::TextShadow(shadows) => {
+            s.text_shadow = shadows.as_ref().map(|list| {
+                list.iter()
+                    .map(|([x, y], c)| (abs(*x, em, rem), abs(*y, em, rem), c.unwrap_or(s.color)))
+                    .collect()
+            });
+        }
         Decl::WhiteSpace(w) => s.white_space = *w,
         Decl::Hyphens(h) => s.hyphens = *h,
         Decl::BreakBefore(b) => s.break_before = *b,
@@ -1362,6 +1382,7 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "word-spacing" => s.word_spacing = p.word_spacing,
         "overflow-wrap" | "word-wrap" | "word-break" => s.word_break = p.word_break,
         "text-decoration" => s.decoration = p.decoration,
+        "text-shadow" => s.text_shadow = p.text_shadow.clone(),
         "white-space" => s.white_space = p.white_space,
         "hyphens" | "-webkit-hyphens" => s.hyphens = p.hyphens,
         "break-before" => s.break_before = p.break_before,

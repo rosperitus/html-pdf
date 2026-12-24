@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Hyphens, Length, LineHeight, ListStyle, Position, Side,
-    TextAlign, TextTransform, WhiteSpace,
+    BorderStyle, Break, Color, DecorationStyle, Display, Hyphens, Length, LineHeight, ListStyle,
+    Position, Side, TextAlign, TextTransform, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -2012,36 +2012,73 @@ impl<'a> Ctx<'a> {
                 color,
             });
         }
-        self.items.push(Item::Text {
-            x,
-            y: baseline,
+        let text_at = |dx: f32, dy: f32, color: Color| Item::Text {
+            x: x + dx,
+            y: baseline + dy,
             font: p.font,
             size,
-            color: s.color,
+            color,
             word_spacing: word_spacing + s.word_spacing,
             letter_spacing: s.letter_spacing,
             text: text.to_owned(),
-        });
+        };
+        // The last shadow is the lowest.
+        for &(dx, dy, color) in s.text_shadow.iter().flat_map(|t| t.iter()).rev() {
+            self.items.push(text_at(dx, dy, color));
+        }
+        self.items.push(text_at(0.0, 0.0, s.color));
         self.link_item(p, x, baseline - asc * em, width, (asc + desc) * em);
+        let d = s.decoration;
+        let color = d.color.unwrap_or(s.color);
         let mut line = |(offset, thickness): (f32, f32), below: bool| {
             let y = if below {
                 baseline + offset * em
             } else {
                 baseline - offset * em
             };
-            self.items.push(Item::Rect {
-                x,
-                y,
-                w: width,
-                h: thickness * em,
-                color: s.color,
-            });
+            let h = thickness * em;
+            match d.style {
+                DecorationStyle::Solid => self.items.push(Item::Rect {
+                    x,
+                    y,
+                    w: width,
+                    h,
+                    color,
+                }),
+                DecorationStyle::Double => {
+                    // Two lines a line apart, the second away from the text.
+                    let second = if below { y + 2.0 * h } else { y - 2.0 * h };
+                    for y in [y, second] {
+                        self.items.push(Item::Rect {
+                            x,
+                            y,
+                            w: width,
+                            h,
+                            color,
+                        });
+                    }
+                }
+                DecorationStyle::Dotted | DecorationStyle::Dashed => {
+                    self.items.push(Item::Dashed {
+                        x,
+                        y,
+                        w: width,
+                        h,
+                        color,
+                        dotted: d.style == DecorationStyle::Dotted,
+                    })
+                }
+            }
         };
-        if s.decoration.underline {
+        if d.underline {
             line(font.underline(), true);
         }
-        if s.decoration.line_through {
+        if d.line_through {
             line(font.strikeout(), false);
+        }
+        if d.overline {
+            let (_, thickness) = font.underline();
+            line((asc, thickness), false);
         }
     }
 
@@ -3815,6 +3852,51 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r[0].1 > texts(&l)[1].1, "underline below baseline");
         assert!(r[1].1 < texts(&l)[2].1, "background above baseline");
+        let styled = lay(
+            &format!(
+                "{BODY}<p><span style='text-decoration: underline double red'>a</span>\
+                 <span style='text-decoration: overline dotted'>b</span>\
+                 <span style='text-shadow: 1pt 2pt blue, 3pt 3pt 1pt lime'>c</span></p>"
+            ),
+            100.0,
+        );
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let doubles: Vec<f32> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { y, color, .. } if *color == red => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(doubles.len(), 2);
+        assert!(doubles[1] > doubles[0]);
+        let t = texts(&styled);
+        assert!(
+            styled
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Dashed { dotted: true, y, .. } if *y < t[1].1 - 5.0))
+        );
+        // Shadows first, the last listed lowest, then the text itself.
+        let c: Vec<(f32, f32, u8, u8)> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text {
+                    x, y, text, color, ..
+                } if text == "c" => Some((*x, *y, color.g, color.b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(c.len(), 3);
+        assert_eq!((c[0].0 - c[2].0, c[0].1 - c[2].1, c[0].2), (3.0, 3.0, 255));
+        assert_eq!((c[1].0 - c[2].0, c[1].1 - c[2].1, c[1].3), (1.0, 2.0, 255));
     }
 
     fn with_images(src: &str, width: f32, page_h: f32) -> Layout {

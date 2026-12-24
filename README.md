@@ -240,8 +240,9 @@ fades on its own, so overlapping parts show through each other), `width`,
 `overflow-wrap: anywhere | break-word` and `word-break: break-all` (words split anywhere, and
 tables shrink around long URLs), `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
-alphabet of the word), `text-decoration` (underline,
-line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`, `list-style-position` (`inside` puts the marker on the first line),
+alphabet of the word), `text-decoration` (underline, line-through, overline; `solid`, `double`, `dotted`,
+`dashed` and a color, also as `text-decoration-line/style/color`), `text-shadow` (sharp
+copies: blur is ignored), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`, `list-style-position` (`inside` puts the marker on the first line),
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
 **Backgrounds.** `background-image` takes `url()` (JPEG or PNG through `resources`) or
