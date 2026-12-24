@@ -34,6 +34,9 @@ pub struct Document<'f> {
     pub attachments: Vec<Attachment>,
     /// Passwords and permission bits, when the document is encrypted.
     encryption: Option<(String, String, u32)>,
+    /// Writes PDF/A-2b, or PDF/A-3b with attachments: metadata, an sRGB
+    /// output intent and the file identifier.
+    pub pdfa: bool,
     kerns: KernCache,
 }
 
@@ -127,6 +130,7 @@ impl<'f> Document<'f> {
             lang: None,
             attachments: Vec::new(),
             encryption: None,
+            pdfa: false,
             kerns: KernCache::new(),
         }
     }
@@ -209,10 +213,15 @@ impl<'f> Document<'f> {
                     let _ = write!(page.content, "> {} <", num(-kern));
                 }
             }
-            for shift in [12, 8, 4, 0] {
-                page.content.push(char::from(
-                    b"0123456789ABCDEF"[usize::from(gid >> shift & 0xF)],
-                ));
+            if gid == 0 && self.pdfa {
+                // PDF/A forbids showing .notdef: its advance stays as a gap.
+                let _ = write!(page.content, "> {} <", num(-f.font.advance(0)));
+            } else {
+                for shift in [12, 8, 4, 0] {
+                    page.content.push(char::from(
+                        b"0123456789ABCDEF"[usize::from(gid >> shift & 0xF)],
+                    ));
+                }
             }
             if c == ' ' && adjust != "0" {
                 let _ = write!(page.content, "> {adjust} <");
@@ -454,7 +463,7 @@ impl<'f> Document<'f> {
     pub fn finish(self) -> Vec<u8> {
         let mut w = Writer::default();
         // The file identifier: a digest of the content, the same for the same document.
-        let id = self.encryption.as_ref().map(|_| {
+        let id = (self.encryption.is_some() || self.pdfa).then(|| {
             let mut all = Vec::new();
             for p in &self.pages {
                 all.extend_from_slice(p.content.as_bytes());
@@ -466,8 +475,9 @@ impl<'f> Document<'f> {
             crate::crypt::md5(&all)
         });
         if let (Some((user, owner, p)), Some(id)) = (&self.encryption, &id) {
-            w.security = Some((crate::crypt::Security::new(user, owner, *p, id), *id));
+            w.security = Some(crate::crypt::Security::new(user, owner, *p, id));
         }
+        w.file_id = id;
         w.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
 
         // Fixed object numbers: 1 catalog, 2 page tree, 3 shared resources,
@@ -504,6 +514,22 @@ impl<'f> Document<'f> {
         }
         if self.info.iter().any(|(k, _)| *k == "Title") {
             catalog.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+        }
+        // PDF/A: the metadata stream and the output profile, after the attachments.
+        let pdfa_base = attach_base + 2 * self.attachments.len();
+        if self.pdfa {
+            let _ = write!(
+                catalog,
+                " /Metadata {pdfa_base} 0 R /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 \
+                 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile {} 0 R >>]",
+                pdfa_base + 1
+            );
+            if !self.attachments.is_empty() {
+                let refs: String = (0..self.attachments.len())
+                    .map(|i| format!("{} 0 R ", attach_base + 2 * i))
+                    .collect();
+                let _ = write!(catalog, " /AF [{refs}]");
+            }
         }
         // Attachments: a file specification and its stream each.
         if !self.attachments.is_empty() {
@@ -626,7 +652,9 @@ impl<'f> Document<'f> {
                 w.obj(
                     link_id,
                     &format!(
-                        "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        "<< /Type /Annot /Subtype /Link{} /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        // PDF/A wants annotations printed.
+                        if self.pdfa { " /F 4" } else { "" },
                         num(*x0),
                         num(*y0),
                         num(*x1),
@@ -691,16 +719,158 @@ impl<'f> Document<'f> {
                 .unwrap_or_default();
             w.obj(
                 id,
-                &format!("<< /Type /Filespec /F {name} /UF {name}{desc} /EF << /F {} 0 R /UF {} 0 R >> >>", id + 1, id + 1),
+                &format!(
+                    "<< /Type /Filespec /F {name} /UF {name}{desc}{} /EF << /F {} 0 R /UF {} 0 R >> >>",
+                    if self.pdfa { " /AFRelationship /Unspecified" } else { "" },
+                    id + 1,
+                    id + 1
+                ),
             );
             w.stream(
                 id + 1,
-                &format!("/Type /EmbeddedFile /Params << /Size {} >>", a.data.len()),
+                &format!(
+                    "/Type /EmbeddedFile{} /Params << /Size {} >>",
+                    if self.pdfa {
+                        " /Subtype /application#2Foctet-stream"
+                    } else {
+                        ""
+                    },
+                    a.data.len()
+                ),
                 &a.data,
             );
         }
+        if self.pdfa {
+            let part = if self.attachments.is_empty() { 2 } else { 3 };
+            let xmp = xmp(&self.info, part);
+            w.raw_stream(pdfa_base, "/Type /Metadata /Subtype /XML", xmp.as_bytes());
+            w.stream(pdfa_base + 1, "/N 3", &srgb_profile());
+        }
         w.finish(info)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn srgb_profile_header() {
+    let p = srgb_profile();
+    assert_eq!(p.get(..4), Some(&(p.len() as u32).to_be_bytes()[..]));
+    assert_eq!(p.get(36..40), Some(&b"acsp"[..]));
+    assert_eq!(p.get(12..24), Some(&b"mntrRGB XYZ "[..]));
+}
+
+/// XMP metadata mirroring the document information (ISO 19005-2 §6.6.2).
+fn xmp(info: &[(&'static str, String)], part: u8) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut props = String::new();
+    for (k, v) in info {
+        let v = esc(v);
+        let _ = match *k {
+            "Title" => write!(
+                props,
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt></dc:title>"
+            ),
+            "Author" => write!(
+                props,
+                "<dc:creator><rdf:Seq><rdf:li>{v}</rdf:li></rdf:Seq></dc:creator>"
+            ),
+            "Subject" => write!(
+                props,
+                "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt></dc:description>"
+            ),
+            "Keywords" => write!(props, "<pdf:Keywords>{v}</pdf:Keywords>"),
+            "Creator" => write!(props, "<xmp:CreatorTool>{v}</xmp:CreatorTool>"),
+            _ => Ok(()),
+        };
+    }
+    format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\
+         <pdfaid:part>{part}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>\
+         <pdf:Producer>html_pdf</pdf:Producer>{props}</rdf:Description></rdf:RDF></x:xmpmeta>\n\
+         <?xpacket end=\"w\"?>"
+    )
+}
+
+/// A minimal ICC v2 display profile for sRGB: D50-adapted primaries and
+/// the sRGB tone curve as a 1024-entry table (IEC 61966-2-1).
+fn srgb_profile() -> Vec<u8> {
+    let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+    let xyz =
+        |x: f64, y: f64, z: f64| [&b"XYZ \0\0\0\0"[..], &fixed(x), &fixed(y), &fixed(z)].concat();
+    let mut desc = b"desc\0\0\0\0".to_vec();
+    let name = b"sRGB IEC61966-2.1\0";
+    desc.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    desc.extend_from_slice(name);
+    // No Unicode or ScriptCode descriptions.
+    desc.extend_from_slice(&[0; 4 + 4 + 2 + 1 + 67]);
+    let mut curve = b"curv\0\0\0\0".to_vec();
+    curve.extend_from_slice(&1024u32.to_be_bytes());
+    for i in 0..1024 {
+        let v = f64::from(i) / 1023.0;
+        let lin = if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        };
+        curve.extend_from_slice(&((lin * 65535.0).round() as u16).to_be_bytes());
+    }
+    let tags: [(&[u8; 4], Vec<u8>); 7] = [
+        (b"desc", desc),
+        (b"cprt", b"text\0\0\0\0No copyright, use freely\0".to_vec()),
+        (b"wtpt", xyz(0.9642, 1.0, 0.8249)),
+        (b"rXYZ", xyz(0.436_074_7, 0.222_504_5, 0.013_932_2)),
+        (b"gXYZ", xyz(0.385_064_9, 0.716_878_6, 0.097_104_5)),
+        (b"bXYZ", xyz(0.143_080_4, 0.060_616_9, 0.714_173_3)),
+        (b"rTRC", curve),
+    ];
+    // The three tone curves share one table.
+    let count = tags.len() + 2;
+    let mut table = (count as u32).to_be_bytes().to_vec();
+    let mut data = Vec::new();
+    let mut offset = 128 + 4 + 12 * count;
+    let mut trc = 0;
+    for (sig, body) in &tags {
+        table.extend_from_slice(*sig);
+        table.extend_from_slice(&(offset as u32).to_be_bytes());
+        table.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        trc = offset;
+        data.extend_from_slice(body);
+        offset += body.len();
+        while data.len() % 4 != 0 {
+            data.push(0);
+            offset += 1;
+        }
+    }
+    let trc_len = tags.last().map_or(0, |t| t.1.len());
+    for sig in [b"gTRC", b"bTRC"] {
+        table.extend_from_slice(sig);
+        table.extend_from_slice(&(trc as u32).to_be_bytes());
+        table.extend_from_slice(&(trc_len as u32).to_be_bytes());
+    }
+    let size = 128 + table.len() + data.len();
+    let mut header = Vec::with_capacity(size);
+    header.extend_from_slice(&(size as u32).to_be_bytes());
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&[2, 0x10, 0, 0]);
+    header.extend_from_slice(b"mntrRGB XYZ ");
+    // Creation date: 2026-01-01.
+    for v in [2026u16, 1, 1, 0, 0, 0] {
+        header.extend_from_slice(&v.to_be_bytes());
+    }
+    header.extend_from_slice(b"acsp");
+    header.extend_from_slice(&[0; 24]);
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&[&fixed(0.9642)[..], &fixed(1.0), &fixed(0.8249)].concat());
+    header.resize(128, 0);
+    [header, table, data].concat()
 }
 
 /// A function over 0..100 through the gradient `stops` (positions 0..1):
@@ -1066,8 +1236,10 @@ struct Writer {
     out: Vec<u8>,
     /// Byte offset of each object; index is object number - 1.
     offsets: Vec<usize>,
-    /// Encryption keys and the file identifier, when encrypting.
-    security: Option<(crate::crypt::Security, [u8; 16])>,
+    /// Encryption keys, when encrypting.
+    security: Option<crate::crypt::Security>,
+    /// The file identifier, for encryption and PDF/A.
+    file_id: Option<[u8; 16]>,
 }
 
 impl Writer {
@@ -1082,7 +1254,7 @@ impl Writer {
 
     fn obj(&mut self, id: usize, body: &str) {
         let body = match &self.security {
-            Some((sec, _)) => crate::crypt::encrypt_strings(sec, id, body),
+            Some(sec) => crate::crypt::encrypt_strings(sec, id, body),
             None => body.to_owned(),
         };
         self.start(id);
@@ -1093,7 +1265,7 @@ impl Writer {
     /// Stream data and dictionary entries as written: encrypted when encrypting.
     fn sealed(&self, id: usize, dict: &str, data: Vec<u8>) -> (String, Vec<u8>) {
         match &self.security {
-            Some((sec, _)) => (
+            Some(sec) => (
                 crate::crypt::encrypt_strings(sec, id, dict),
                 // Strings in the dictionary take the first numbers; the data its own.
                 sec.encrypt(id, usize::MAX, &data),
@@ -1131,11 +1303,14 @@ impl Writer {
     fn finish(mut self, info: Option<usize>) -> Vec<u8> {
         // The encryption dictionary goes last, unencrypted itself.
         let mut info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
-        if let Some((sec, id)) = self.security.take() {
+        if let Some(sec) = self.security.take() {
             let n = self.offsets.len() + 1;
             self.obj(n, &sec.dict());
+            let _ = write!(info, " /Encrypt {n} 0 R");
+        }
+        if let Some(id) = self.file_id {
             let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
-            let _ = write!(info, " /Encrypt {n} 0 R /ID [<{hex}> <{hex}>]");
+            let _ = write!(info, " /ID [<{hex}> <{hex}>]");
         }
         let xref = self.out.len();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);

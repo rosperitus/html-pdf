@@ -63,6 +63,14 @@ std::fs::write("report.pdf", pdf)?;
 An image that the loader cannot provide, or that is not a JPEG, PNG, GIF, WebP or SVG, is left out,
 the way a browser leaves out a broken image.
 
+### PDF/A
+
+`opts.pdfa = true` writes PDF/A-2b, the archival profile, or PDF/A-3b when the document embeds
+attachments. The PDF gets XMP metadata mirroring the document information, an sRGB output
+intent and a file identifier. Characters no font has are left as gaps rather than drawn as
+`.notdef` boxes. PDF/A forbids encryption, so `render` returns `Error::Options` when both are
+set. The output passes veraPDF.
+
 ### Passwords
 
 `opts.encryption` encrypts the PDF with AES-128 (the standard security handler, revision 4,
@@ -120,6 +128,7 @@ const pdf = render(html, {
   pageSize: [595.28, 841.89],       // points; A4 by default
   margin: 28.35,                    // points; one number or [top, right, bottom, left]
   resources: (src) => images.get(src), // bytes for <img src> or <link href>, or undefined to skip
+  pdfa: true,                       // PDF/A-2b (3b with attachments); not with encryption
   encryption: {                     // AES-128 passwords; restrictions apply without the owner password
     userPassword: 'open-me',        // '' opens without a prompt
     ownerPassword: 'admin',

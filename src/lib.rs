@@ -63,6 +63,10 @@ pub struct Options<'a> {
     pub resources: Option<Loader<'a>>,
     /// Password protection: AES-128, PDF 1.6 and later readers.
     pub encryption: Option<Encryption>,
+    /// Writes PDF/A-2b for archiving, or PDF/A-3b when the document has
+    /// attachments: XMP metadata, an sRGB output intent, a file identifier.
+    /// PDF/A forbids encryption: both together are [`Error::Options`].
+    pub pdfa: bool,
 }
 
 /// Passwords and permissions of an encrypted PDF.
@@ -105,6 +109,7 @@ impl<'a> Options<'a> {
             margin: [cm; 4],
             resources: None,
             encryption: None,
+            pdfa: false,
         }
     }
 }
@@ -951,6 +956,9 @@ fn font_face_data(html: &str, opts: &Options) -> Vec<(Vec<u8>, css::FontFace)> {
 }
 
 pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
+    if opts.pdfa && opts.encryption.is_some() {
+        return Err(Error::Options("PDF/A forbids encryption"));
+    }
     // Fonts from @font-face join the given ones, named as the rule says.
     let loaded = font_face_data(html, opts);
     let fonts: std::borrow::Cow<[Font]> = if loaded.is_empty() {
@@ -992,6 +1000,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     doc.info = info;
     doc.lang = lang;
     doc.attachments = attachments;
+    doc.pdfa = opts.pdfa;
     if let Some(e) = &opts.encryption {
         doc.encrypt(&e.user_password, &e.owner_password, e.permissions());
     }
@@ -1468,6 +1477,38 @@ mod tests {
         assert!(text.contains(" 0 R /Info "));
         let bare = render("<p>x", &opts).unwrap();
         assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
+    }
+
+    #[test]
+    fn pdfa_output() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        opts.pdfa = true;
+        let html = "<title>A &amp; B</title><a href='https://example.com'>x</a>\u{10FFFF}";
+        let pdf = render(html, &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        for key in [
+            "/OutputIntents [",
+            "/Metadata ",
+            "/ID [<",
+            "/F 4 ",
+            "<pdfaid:part>2<",
+        ] {
+            assert!(text.contains(key), "{key}");
+        }
+        assert!(text.contains("<rdf:li xml:lang=\"x-default\">A &amp; B</rdf:li>"));
+        // No .notdef glyph is shown for the character no font has.
+        assert!(!text.contains("<0000"));
+        opts.resources = Some(Box::new(|_: &str| Some(b"x".to_vec())));
+        let pdf = render("<link rel=attachment href=a.txt>", &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("<pdfaid:part>3<")
+                && text.contains("/AFRelationship")
+                && text.contains("/AF [")
+        );
+        opts.encryption = Some(Encryption::default());
+        assert!(matches!(render("x", &opts), Err(Error::Options(_))));
     }
 
     #[test]

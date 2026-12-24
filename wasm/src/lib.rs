@@ -32,6 +32,8 @@ export interface RenderOptions {
    * Password protection with AES-128. `userPassword` opens the document (empty: no prompt);
    * `ownerPassword` lifts the restrictions. Printing, copying and changes are off unless allowed.
    */
+  /** Writes PDF/A-2b (PDF/A-3b with attachments) for archiving. Not with `encryption`. */
+  pdfa?: boolean;
   encryption?: {
     userPassword?: string;
     ownerPassword?: string;
@@ -121,6 +123,7 @@ pub fn render(html: &str, options: &JsValue) -> Result<Vec<u8>, JsError> {
         }));
     }
 
+    opts.pdfa = get("pdfa").as_bool().unwrap_or(false);
     let enc = get("encryption");
     if enc.is_object() {
         let field =
