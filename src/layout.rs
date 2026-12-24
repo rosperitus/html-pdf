@@ -833,7 +833,10 @@ impl<'a> Ctx<'a> {
         let s = self.style(id);
         let avoids = s.new_context.contains(&true)
             || matches!(s.display, Display::Table | Display::Flex | Display::Grid)
-            || self.dom.element(id).is_some_and(|e| e.tag == "img");
+            || self
+                .dom
+                .element(id)
+                .is_some_and(|e| e.tag == "img" || e.tag == "svg");
         if self.floats.is_empty() || !avoids || s.position == Position::Absolute {
             return (x, w);
         }
@@ -1506,7 +1509,11 @@ impl<'a> Ctx<'a> {
         let [mt, mr, mb, mut ml] = s.margin.map(pct);
         let edges = bl + pl + pr + br;
         let avail = (cw - ml - mr - edges).max(0.0);
-        let replaced = if self.dom.element(id).is_some_and(|e| e.tag == "img") {
+        let replaced = if self
+            .dom
+            .element(id)
+            .is_some_and(|e| e.tag == "img" || e.tag == "svg")
+        {
             self.image_box(id, avail)
         } else {
             None
@@ -1792,6 +1799,20 @@ impl<'a> Ctx<'a> {
         loaded
     }
 
+    /// Inline `<svg>` `id` drawn as an image, once.
+    fn svg_image(&mut self, id: usize) -> Option<usize> {
+        let key = format!("\0svg{id}");
+        if let Some(known) = self.image_ids.get(&key) {
+            return *known;
+        }
+        let loaded = crate::svg::image(self.dom, id).map(|img| {
+            self.images.push(img);
+            self.images.len() - 1
+        });
+        self.image_ids.insert(key, loaded);
+        loaded
+    }
+
     /// The `background-image` of `s` when it is a loadable URL, with its size in points.
     fn background_image(&mut self, s: &Style) -> Option<(usize, f32, f32)> {
         let crate::css::BgImage::Url(src) = s.background_image.as_deref()? else {
@@ -1805,9 +1826,13 @@ impl<'a> Ctx<'a> {
     fn image_box(&mut self, id: usize, avail: f32) -> Option<(usize, f32, f32)> {
         let dom = self.dom;
         let el = dom.element(id)?;
-        let (index, density) = image_sources(dom, id)
-            .into_iter()
-            .find_map(|(src, d)| Some((self.load_image(&src)?, d)))?;
+        let (index, density) = if el.tag == "svg" {
+            (self.svg_image(id)?, 1.0)
+        } else {
+            image_sources(dom, id)
+                .into_iter()
+                .find_map(|(src, d)| Some((self.load_image(&src)?, d)))?
+        };
         let img = self.images.get(index)?;
         // Pixels are CSS px; a 2x image is half as many px.
         let px = 0.75 / density;
@@ -2040,6 +2065,7 @@ impl<'a> Ctx<'a> {
             NodeData::Element(el)
                 if s.display == Display::InlineBlock
                     && el.tag != "img"
+                    && el.tag != "svg"
                     && el.tag != "br"
                     && self.atomic_depth < MAX_ATOMIC_DEPTH =>
             {
@@ -2079,7 +2105,7 @@ impl<'a> Ctx<'a> {
             }
             NodeData::Element(el) if s.display != Display::None => {
                 let brk = el.tag == "br";
-                if brk || el.tag == "img" {
+                if brk || el.tag == "img" || el.tag == "svg" {
                     let image = if brk { None } else { self.image_box(id, avail) };
                     if brk || image.is_some() {
                         out.push(Piece {

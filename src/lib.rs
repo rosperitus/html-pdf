@@ -19,6 +19,7 @@ mod layout;
 mod pdf;
 mod style;
 mod subset;
+mod svg;
 
 pub use error::{Error, Result};
 

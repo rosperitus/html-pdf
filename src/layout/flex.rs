@@ -280,7 +280,10 @@ impl Ctx<'_> {
         };
         // The automatic minimum: no narrower than the content, or than the
         // specified width when that is smaller (CSS Flexbox §4.5).
-        let replaced = self.dom.element(c).is_some_and(|e| e.tag == "img");
+        let replaced = self
+            .dom
+            .element(c)
+            .is_some_and(|e| e.tag == "img" || e.tag == "svg");
         let max = match s.max_width {
             Size::Auto => f32::INFINITY,
             v => outer(size(v, w)),

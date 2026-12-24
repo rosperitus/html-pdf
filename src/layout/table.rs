@@ -251,7 +251,11 @@ impl Ctx<'_> {
         let (min, max) = if let Size::Pt(w) = s.width {
             let w = if s.border_box { w } else { w + edges };
             (w, w)
-        } else if self.dom.element(id).is_some_and(|e| e.tag == "img") {
+        } else if self
+            .dom
+            .element(id)
+            .is_some_and(|e| e.tag == "img" || e.tag == "svg")
+        {
             let w = self.image_box(id, f32::INFINITY).map_or(0.0, |(_, w, _)| w) + edges;
             (w, w)
         } else if s.display == Display::Table {

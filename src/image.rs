@@ -18,6 +18,8 @@ pub struct Image {
     pub data: Vec<u8>,
     /// Soft mask: dictionary entries and data, like `dict` and `data`.
     pub smask: Option<(String, Vec<u8>)>,
+    /// A form XObject drawing the unit square (an SVG), not a raster.
+    pub form: bool,
 }
 
 /// Decoded images larger than this are rejected.
@@ -30,6 +32,8 @@ pub fn decode(bytes: &[u8]) -> Option<Image> {
         png(bytes)
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         gif(bytes)
+    } else if crate::svg::sniff(bytes) {
+        crate::svg::from_bytes(bytes)
     } else {
         None
     }
@@ -90,6 +94,7 @@ fn jpeg(b: &[u8]) -> Option<Image> {
                         "/ColorSpace {cs} /BitsPerComponent {bits} /Filter /DCTDecode{decode}"
                     ),
                     data: b.to_vec(),
+                    form: false,
                     smask: None,
                 });
             }
@@ -176,6 +181,7 @@ fn png(b: &[u8]) -> Option<Image> {
                  /DecodeParms << /Predictor 15 /Colors {channels} /BitsPerComponent {depth} /Columns {width} >>"
             ),
             data,
+            form: false,
             smask: None,
         });
     }
@@ -208,6 +214,7 @@ fn png(b: &[u8]) -> Option<Image> {
         height,
         dict: format!("/ColorSpace {cs} /BitsPerComponent {depth} /Filter /FlateDecode"),
         data: compress_to_vec_zlib(&rgb, 6),
+        form: false,
         smask: Some((
             format!("/ColorSpace /DeviceGray /BitsPerComponent {depth} /Filter /FlateDecode"),
             compress_to_vec_zlib(&alpha, 6),
@@ -399,6 +406,7 @@ fn gif(b: &[u8]) -> Option<Image> {
             colors - 1
         ),
         data: compress_to_vec_zlib(&pixels, 6),
+        form: false,
         smask: (!opaque).then(|| {
             (
                 "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode".to_owned(),

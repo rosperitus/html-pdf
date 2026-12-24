@@ -379,6 +379,13 @@ the line and the page. `srcset` and the `<source>`s of a `<picture>` are tried b
 densest first, skipping `<source>`s whose `media` is not print or whose `type` is not PNG or
 JPEG; a `2x` image shows at half its pixel size. `sizes` is ignored.
 
+**SVG.** Inline `<svg>` and SVG files in `<img>` and `background-image` become vector
+drawings: `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` and `path` (arcs
+included), `g` and `transform`, `viewBox` with `preserveAspectRatio`, `fill`, `stroke` and their
+opacities, `fill-rule`, line caps, joins and dashes, from attributes or `style=""`. SVG text,
+`<use>`, clip paths, masks and `<style>` rules are not drawn; a gradient paints with its first
+stop's color.
+
 **Document information.** The first `<title>` becomes the PDF title, which viewers show in
 place of the file name, and `<meta name>` `author`, `description`, `keywords` and `generator`
 fill Author, Subject, Keywords and Creator. `<html lang>` sets the document language.
@@ -412,7 +419,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   Russian rules split syllables well; English rules are conservative: they find points at
   common suffixes and prefixes and between two consonants, and miss many others. Other
   languages break at spaces and soft hyphens only.
-- SVG and WebP images are skipped.
+- WebP images are skipped.
 - Form controls (`input`, `select`) are not drawn; their text content is.
 
 ## Repository

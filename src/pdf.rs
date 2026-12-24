@@ -533,10 +533,14 @@ impl<'f> Document<'f> {
 
         for (i, img) in self.images.iter().enumerate() {
             let id = image_base + 2 * i;
-            let mut dict = format!(
-                "/Type /XObject /Subtype /Image /Width {} /Height {} {}",
-                img.width, img.height, img.dict
-            );
+            let mut dict = if img.form {
+                format!("/Type /XObject /Subtype /Form {}", img.dict)
+            } else {
+                format!(
+                    "/Type /XObject /Subtype /Image /Width {} /Height {} {}",
+                    img.width, img.height, img.dict
+                )
+            };
             if let Some((mask_dict, mask)) = &img.smask {
                 let _ = write!(dict, " /SMask {} 0 R", id + 1);
                 w.raw_stream(

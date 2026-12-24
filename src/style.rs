@@ -1007,7 +1007,7 @@ tfoot { display: table-footer-group }
 tr { display: table-row }
 td, th { display: table-cell; padding: 1px }
 col, colgroup { display: none }
-img { display: inline-block }
+img, svg { display: inline-block }
 body { margin: 8px }
 p, dl, figure, pre { margin: 1em 0 }
 blockquote, figure { margin: 1em 40px }
