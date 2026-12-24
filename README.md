@@ -424,7 +424,8 @@ does not run off it: its widest columns shrink and the long words in them split.
 
 **Images.** JPEG goes into the PDF unchanged. PNG without transparency is copied without
 decoding; PNG with an alpha channel is decoded to split out a soft mask, and interlaced PNG is
-decoded and stored row by row. GIF shows its first frame, with its transparent color. WebP, lossless and lossy, with alpha,
+decoded and stored row by row. `tRNS` transparency works: a color key for gray and RGB images,
+alpha per palette entry for indexed ones. GIF shows its first frame, with its transparent color. WebP, lossless and lossy, with alpha,
 is decoded; an animated one shows its first frame. Images are sized by
 CSS, `width`/`height` attributes or their pixel size (1 px = 0.75 pt), and scaled down to fit
 the line and the page. `srcset` and the `<source>`s of a `<picture>` are tried before `src`,
@@ -455,8 +456,8 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
 
 ## Limitations
 
-- No transforms or JavaScript. `grid-row`, `grid-template-rows`, named areas
-  and `justify-items` are not supported. `inline-flex` and `inline-grid` are block-level.
+- No transforms or JavaScript. `justify-items` is not supported in grids. `inline-flex` and
+  `inline-grid` are block-level.
 - Nothing is fetched by the library itself: images and stylesheets come only through
   `resources`, which gets the URL as written (`file://` and relative paths are up to it).
 - A character missing from the chosen font is drawn from another of the given fonts that has

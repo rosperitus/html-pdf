@@ -110,7 +110,7 @@ fn jpeg(b: &[u8]) -> Option<Image> {
 
 fn png(b: &[u8]) -> Option<Image> {
     let mut i = 8;
-    let (mut ihdr, mut plte, mut idat) = (None, None, Vec::new());
+    let (mut ihdr, mut plte, mut trns, mut idat) = (None, None, None, Vec::new());
     while let Some(len) = u32_at(b, i) {
         let len = usize::try_from(len).ok()?;
         let start = i.checked_add(8)?;
@@ -118,6 +118,7 @@ fn png(b: &[u8]) -> Option<Image> {
         match b.get(i + 4..start)? {
             b"IHDR" => ihdr = Some(data),
             b"PLTE" => plte = Some(data),
+            b"tRNS" => trns = Some(data),
             b"IDAT" => idat.extend_from_slice(data),
             b"IEND" => break,
             _ => {}
@@ -162,7 +163,49 @@ fn png(b: &[u8]) -> Option<Image> {
     } else {
         None
     };
-    // ponytail: tRNS transparency is ignored; such images render opaque
+    // tRNS: a color key for gray and RGB, alpha per palette entry (PNG §11.3.2.1).
+    let mut mask = String::new();
+    let mut smask = None;
+    match (color, trns) {
+        (0 | 2, Some(t)) => {
+            let max = (1u32 << depth) - 1;
+            let keys: Option<Vec<u32>> = (0..channels)
+                .map(|c| Some(u32::from(u16_at(t, 2 * c)?) & max))
+                .collect();
+            if let Some(keys) = keys {
+                let pairs: Vec<String> = keys.iter().map(|k| format!("{k} {k}")).collect();
+                mask = format!(" /Mask [{}]", pairs.join(" "));
+            }
+        }
+        (3, Some(t)) if t.iter().any(|&a| a != 255) => {
+            let pixels = match &interlaced {
+                Some(p) => p.clone(),
+                None => {
+                    let expected = stride.checked_add(1)?.checked_mul(rows)?;
+                    if expected > MAX_BYTES {
+                        return None;
+                    }
+                    let raw = decompress_to_vec_zlib_with_limit(&idat, expected).ok()?;
+                    unfilter(&raw, stride, 1, rows)?
+                }
+            };
+            let d = usize::from(depth);
+            let index_mask = (1u16 << d) - 1;
+            let mut alpha = Vec::with_capacity(w * rows);
+            for row in pixels.chunks(stride.max(1)).take(rows) {
+                for x in 0..w {
+                    let byte = u16::from(row.get(x * d / 8).copied().unwrap_or(0));
+                    let index = (byte >> (8 - d - (x * d) % 8)) & index_mask;
+                    alpha.push(t.get(usize::from(index)).copied().unwrap_or(255));
+                }
+            }
+            smask = Some((
+                "/ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode".to_owned(),
+                compress_to_vec_zlib(&alpha, 6),
+            ));
+        }
+        _ => {}
+    }
     if color != 4 && color != 6 {
         let data = match &interlaced {
             Some(pixels) => {
@@ -180,11 +223,11 @@ fn png(b: &[u8]) -> Option<Image> {
             height,
             dict: format!(
                 "/ColorSpace {cs} /BitsPerComponent {depth} /Filter /FlateDecode \
-                 /DecodeParms << /Predictor 15 /Colors {channels} /BitsPerComponent {depth} /Columns {width} >>"
+                 /DecodeParms << /Predictor 15 /Colors {channels} /BitsPerComponent {depth} /Columns {width} >>{mask}"
             ),
             data,
             form: false,
-            smask: None,
+            smask,
         });
     }
 
@@ -602,6 +645,18 @@ mod tests {
                 assert_eq!(byte >> (7 - x % 8) & 1, ((x + y) % 2) as u8, "{x},{y}");
             }
         }
+    }
+
+    #[test]
+    fn png_transparency() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/images/");
+        let read = |n: &str| decode(&std::fs::read(format!("{dir}{n}")).unwrap()).unwrap();
+        let p = read("trns-palette.png");
+        let (_, alpha) = p.smask.unwrap();
+        let alpha = miniz_oxide::inflate::decompress_to_vec_zlib(&alpha).unwrap();
+        assert_eq!(alpha, [0, 128, 255, 64, 0, 64, 255, 128, 0, 128]);
+        assert!(read("trns-gray.png").dict.ends_with("/Mask [10 10]"));
+        assert!(read("trns-rgb.png").dict.ends_with("/Mask [4 4 5 5 6 6]"));
     }
 
     #[test]
