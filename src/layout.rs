@@ -4599,6 +4599,44 @@ mod tests {
     }
 
     #[test]
+    fn form_controls() {
+        let l = lay(
+            &format!(
+                "{BODY}<input value=name><input placeholder=hint><input type=password value=abc>\
+                 <input type=checkbox checked><input type=radio><input type=submit><input type=hidden value=no>\
+                 <select><option>one<option selected>two</select><textarea>t</textarea><input>"
+            ),
+            1000.0,
+        );
+        let t: Vec<(&str, u8)> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, color, .. } => Some((text.as_str(), color.r)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            t,
+            [
+                ("name", 0),
+                ("hint", 0x75),
+                ("•••", 0),
+                ("Submit", 0),
+                ("two ▾", 0),
+                ("t", 0)
+            ]
+        );
+        // The checked box is filled, the radio left empty.
+        let filled = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rect { color, w, h, .. } if color.r == 0x33 && *w > 1.0 && *h > 1.0))
+            .count();
+        assert_eq!(filled, 1);
+    }
+
+    #[test]
     fn grid_areas_and_rows() {
         let l = lay(
             &format!(

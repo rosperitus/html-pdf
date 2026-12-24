@@ -307,6 +307,7 @@ pub struct Styled {
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
 pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
+    form_controls(dom, &mut styled.styles);
     footnotes(dom, &mut styled.styles);
     let (letters, pseudos): (Vec<_>, Vec<_>) = std::mem::take(&mut styled.pseudos)
         .into_iter()
@@ -364,6 +365,128 @@ pub struct Targets {
     pub pages: HashMap<String, i64>,
     /// Set when some `content` asked for a target's page.
     pub used: std::cell::Cell<bool>,
+}
+
+/// What form controls show: the value or placeholder of text inputs, the
+/// label of buttons, the mark of checked boxes, the chosen option of a
+/// `<select>` (HTML §15.5). Their boxes come from the UA sheet.
+/// ponytail: `size`, `cols` and `rows` do not size controls
+fn form_controls(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let rem = styles.get(html::HTML).map_or(12.0, |s| s.font_size);
+    let style_of = |parent: &Style, css: &str| {
+        let mut decls = Vec::new();
+        css::parse_decls(css, &mut decls);
+        let refs: Vec<&Decl> = decls.iter().map(|(d, _)| d).collect();
+        computed(parent, &refs, rem)
+    };
+    for id in 0..dom.nodes.len() {
+        let Some(el) = dom.element(id) else {
+            continue;
+        };
+        let Some(own) = styles
+            .get(id)
+            .filter(|s| s.display != Display::None)
+            .cloned()
+        else {
+            continue;
+        };
+        let attr = |n: &str| el.attr(n).map(str::to_owned);
+        let kind = attr("type").unwrap_or_default().to_ascii_lowercase();
+        let (text, mark) = match el.tag.as_str() {
+            "input" => match kind.as_str() {
+                "checkbox" | "radio" => (None, attr("checked").is_some()),
+                "submit" | "reset" | "button" => {
+                    let default = match kind.as_str() {
+                        "submit" => "Submit",
+                        "reset" => "Reset",
+                        _ => "",
+                    };
+                    (
+                        Some((attr("value").unwrap_or_else(|| default.to_owned()), false)),
+                        false,
+                    )
+                }
+                "image" | "file" | "range" | "color" => {
+                    (Some((attr("alt").unwrap_or_default(), false)), false)
+                }
+                _ => {
+                    let value = attr("value").filter(|v| !v.is_empty());
+                    let shown = match (value, kind.as_str()) {
+                        (Some(v), "password") => Some((v.chars().map(|_| '•').collect(), false)),
+                        (Some(v), _) => Some((v, false)),
+                        (None, _) => attr("placeholder").map(|p| (p, true)),
+                    };
+                    (shown, false)
+                }
+            },
+            "select" => {
+                let options: Vec<usize> = descendants(dom, id)
+                    .into_iter()
+                    .filter(|&o| dom.element(o).is_some_and(|e| e.tag == "option"))
+                    .collect();
+                let chosen = options
+                    .iter()
+                    .copied()
+                    .find(|&o| dom.element(o).is_some_and(|e| e.attr("selected").is_some()))
+                    .or(options.first().copied());
+                let mut label = String::new();
+                if let Some(o) = chosen {
+                    collect_text(dom, o, &mut label);
+                }
+                let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+                (Some((format!("{label} ▾"), false)), false)
+            }
+            _ => continue,
+        };
+        if let Some((text, placeholder)) = text.filter(|t| !t.0.is_empty()) {
+            let span = style_of(
+                &own,
+                if placeholder {
+                    "display: inline; color: #757575"
+                } else {
+                    "display: inline"
+                },
+            );
+            let el = push_node(dom, styles, el_data("::value"), id, &span);
+            push_node(dom, styles, NodeData::Text(text), el, &span);
+        }
+        if mark {
+            // The content box of the UA's 13px box with 1px borders and 2px padding.
+            let round = if kind == "radio" {
+                "border-radius: 50%;"
+            } else {
+                ""
+            };
+            let check = style_of(
+                &own,
+                &format!("display: block; height: 7px; background-color: #333; {round}"),
+            );
+            push_node(dom, styles, el_data("::check"), id, &check);
+        }
+    }
+}
+
+/// Every node under `id`, depth-first.
+fn descendants(dom: &Dom, id: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        if n != id {
+            out.push(n);
+        }
+        if let Some(node) = dom.nodes.get(n) {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    out
+}
+
+fn collect_text(dom: &Dom, id: usize, out: &mut String) {
+    for n in descendants(dom, id) {
+        if let Some(NodeData::Text(t)) = dom.nodes.get(n).map(|n| &n.data) {
+            out.push_str(t);
+        }
+    }
 }
 
 /// Numbers `float: footnote` elements in document order: a superscript call
@@ -823,6 +946,17 @@ q q::before { content: '‘' }
 q q::after { content: '’' }
 fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
 legend { padding: 0 2px }
+input, select, textarea, button { display: inline-block; font-size: 10pt; border: 1px solid #767676;
+  padding: 1px 2px; background-color: white; color: black; text-indent: 0; text-align: left }
+input, select { white-space: pre; overflow: hidden }
+input { width: 150px; min-height: 1.2em }
+input[type=hidden], option, optgroup, select > * { display: none }
+input[type=checkbox], input[type=radio] { width: 13px; height: 13px; padding: 2px; margin: 3px 3px 0 4px;
+  box-sizing: border-box; vertical-align: -2px }
+input[type=radio] { border-radius: 50% }
+input[type=submit], input[type=reset], input[type=button], input[type=image], button {
+  width: auto; padding: 1px 6px; border-radius: 3px; background-color: #efefef; text-align: center }
+textarea { white-space: pre-wrap; width: 180px; min-height: 2.6em; font-family: monospace }
 ";
 
 /// Styles `dom` from the UA sheet, `<style>` elements and `<link rel=stylesheet>`

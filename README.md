@@ -193,6 +193,12 @@ letter and the punctuation before it; with `float: left` and a large `font-size`
 drop cap. It inherits from the block, not from an inline element the letter sits in. Other
 pseudo-elements (`::first-line`) drop their rules.
 
+**Forms.** Controls print as they look in a browser at rest: `<input>` with its `value` or
+grey `placeholder` (dots for `password`), checkboxes and radio buttons filled when `checked`,
+buttons with their label, `<select>` with its `selected` (else first) option, and `<textarea>`
+with its text. The UA sheet draws them, so CSS restyles them; `size`, `cols` and `rows` are
+ignored.
+
 **Footnotes.** `float: footnote` moves an element to the bottom of the page its call is on,
 under a short rule; a superscript number takes its place in the text and `1. ` starts the
 note. Lines move to the next page to leave the notes room. Notes called from table cells,

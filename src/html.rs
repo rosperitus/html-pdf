@@ -344,6 +344,8 @@ impl Builder {
             "dt" | "dd" => self.close_nearest(&["dt", "dd"], &["dl", "table", "td", "th"]),
             "td" | "th" => self.close_nearest(&["td", "th"], &["tr", "table"]),
             "tr" => self.close_nearest(&["tr"], &["table"]),
+            "option" => self.close_nearest(&["option"], &["select", "datalist", "optgroup"]),
+            "optgroup" => self.close_nearest(&["option", "optgroup"], &["select"]),
             "thead" | "tbody" | "tfoot" => {
                 self.close_nearest(&["thead", "tbody", "tfoot"], &["table"])
             }
@@ -589,6 +591,10 @@ mod tests {
             r#"table(tbody(tr(td("1") td("2")) tr(td("3")))) "x""#
         );
         assert_eq!(tree("<td><p>a<table></table>"), r#"td(p("a") table)"#);
+        assert_eq!(
+            tree("<select><option>a<option>b<optgroup><option>c</select>"),
+            r#"select(option("a") option("b") optgroup(option("c")))"#
+        );
         assert_eq!(
             tree("<table><thead><th>h<tbody><td>1</table>"),
             r#"table(thead(tr(th("h"))) tbody(tr(td("1"))))"#
