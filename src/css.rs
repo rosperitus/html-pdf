@@ -365,6 +365,9 @@ pub enum TextTransform {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAlign {
+    /// The start side of the line: left, or right in right-to-left text.
+    Start,
+    End,
     Left,
     Right,
     Center,
@@ -495,6 +498,10 @@ pub enum Decl {
     Italic(bool),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
+    /// `direction: rtl`.
+    Direction(bool),
+    /// `unicode-bidi: bidi-override` or `isolate-override`.
+    BidiOverride(bool),
     TextIndent(Length),
     TextTransform(TextTransform),
     /// Extra advance after each character; `Pt(0)` is `normal`.
@@ -1750,8 +1757,10 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "font" => font(&tokens),
         "line-height" => one(Decl::LineHeight(line_height(value)?)),
         "text-align" => one(Decl::TextAlign(match value {
-            "left" | "start" => TextAlign::Left,
-            "right" | "end" => TextAlign::Right,
+            "start" => TextAlign::Start,
+            "end" => TextAlign::End,
+            "left" => TextAlign::Left,
+            "right" => TextAlign::Right,
             "center" => TextAlign::Center,
             "justify" => TextAlign::Justify,
             _ => return None,
@@ -1760,6 +1769,16 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             Length::Auto => None,
             l => one(Decl::TextIndent(l)),
         },
+        "direction" => one(Decl::Direction(match value {
+            "rtl" => true,
+            "ltr" => false,
+            _ => return None,
+        })),
+        "unicode-bidi" => one(Decl::BidiOverride(match value {
+            "bidi-override" | "isolate-override" => true,
+            "normal" | "embed" | "isolate" | "plaintext" => false,
+            _ => return None,
+        })),
         "text-transform" => one(Decl::TextTransform(match value {
             "none" => TextTransform::None,
             "uppercase" => TextTransform::Uppercase,

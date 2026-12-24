@@ -1949,6 +1949,11 @@ impl<'a> Ctx<'a> {
                     atomic: None,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
+                let t = if crate::bidi::has_rtl(&t) {
+                    std::borrow::Cow::Owned(crate::bidi::arabic_forms(&t))
+                } else {
+                    t
+                };
                 for c in t.chars() {
                     // A character the font lacks starts a run in one that has it.
                     if !c.is_whitespace() {
@@ -2285,19 +2290,29 @@ impl<'a> Ctx<'a> {
                 .filter(|a| pieces.get(a.piece).is_some_and(|p| p.leader))
                 .count();
             let leader_w = free / leaders.max(1) as f32;
+            let start_side = if cs.rtl { free } else { 0.0 };
             let (offset, word_spacing) = match cs.text_align {
                 _ if leaders > 0 => (0.0, 0.0),
+                TextAlign::Start => (start_side, 0.0),
+                TextAlign::End => (free - start_side, 0.0),
                 TextAlign::Left => (0.0, 0.0),
                 TextAlign::Right => (free, 0.0),
                 TextAlign::Center => (free / 2.0, 0.0),
                 TextAlign::Justify if !line.last && spaces > 0 => (0.0, free / spaces as f32),
-                TextAlign::Justify => (0.0, 0.0),
+                TextAlign::Justify => (start_side, 0.0),
             };
             let mut pen = x + left + offset;
             for o in &mut open {
                 *o = (o.0, pen, false, self.reserve_decor(o.0), o.4);
             }
-            for group in line.atoms.chunk_by(|a, b| a.piece == b.piece) {
+            // Right-to-left text: atoms one by one in visual order, odd levels reversed.
+            let visual = self.bidi_line(&pieces, &line.atoms, cs.rtl);
+            let atoms: &[Atom] = visual.as_ref().map_or(&line.atoms, |v| &v.0);
+            for (g, group) in atoms
+                .chunk_by(|a, b| visual.is_none() && a.piece == b.piece)
+                .enumerate()
+            {
+                let reversed = visual.as_ref().is_some_and(|v| v.1.get(g) == Some(&true));
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
                 };
@@ -2369,7 +2384,13 @@ impl<'a> Ctx<'a> {
                 };
                 let width = group.iter().map(|a| a.width).sum::<f32>()
                     + word_spacing * text.matches(' ').count() as f32;
-                if let Some(suffix) = last.suffix {
+                if reversed {
+                    let text: String = format!("{text}{}", last.suffix.unwrap_or_default())
+                        .chars()
+                        .rev()
+                        .collect();
+                    self.emit_run(p, &text, pen, baseline, width, word_spacing);
+                } else if let Some(suffix) = last.suffix {
                     let text = format!("{text}{suffix}");
                     self.emit_run(p, &text, pen, baseline, width, word_spacing);
                 } else {
@@ -2397,6 +2418,71 @@ impl<'a> Ctx<'a> {
             }
         }
         true
+    }
+
+    /// The atoms of a line in visual order with whether each is at an odd
+    /// (right-to-left) level; `None` for a left-to-right line without
+    /// right-to-left text, which keeps its order.
+    /// ponytail: inline box edges are reordered with the text, so a box
+    /// around right-to-left words may lose its padding and borders
+    fn bidi_line(
+        &self,
+        pieces: &[Piece],
+        atoms: &[Atom],
+        rtl: bool,
+    ) -> Option<(Vec<Atom>, Vec<bool>)> {
+        use crate::bidi::{Class, has_rtl, levels, visual_order, word_class};
+        let text = |a: &Atom| pieces.get(a.piece).and_then(|p| p.text.get(a.start..a.end));
+        let overridden = |a: &Atom| {
+            pieces.get(a.piece).is_some_and(|p| {
+                let s = self.style(p.node);
+                s.bidi_override && s.rtl
+            })
+        };
+        if !rtl
+            && !atoms
+                .iter()
+                .any(|a| text(a).is_some_and(has_rtl) || overridden(a))
+        {
+            return None;
+        }
+        let classes: Vec<Class> = atoms
+            .iter()
+            .map(|a| {
+                let Some(p) = pieces.get(a.piece) else {
+                    return Class::ON;
+                };
+                let s = self.style(p.node);
+                if p.edge.is_some()
+                    || p.atomic.is_some()
+                    || p.image.is_some()
+                    || p.leader
+                    || a.kind != Kind::Word
+                {
+                    Class::ON
+                } else if s.bidi_override {
+                    Class::from(s.rtl)
+                } else {
+                    text(a).map_or(Class::ON, word_class)
+                }
+            })
+            .collect();
+        let trailing = atoms
+            .iter()
+            .rev()
+            .take_while(|a| a.kind == Kind::Space)
+            .count();
+        let levels = levels(&classes, rtl, trailing);
+        let order = visual_order(&levels);
+        let visual = order
+            .iter()
+            .filter_map(|&i| atoms.get(i).copied())
+            .collect();
+        let odd = order
+            .iter()
+            .map(|&i| levels.get(i).is_some_and(|l| l % 2 == 1))
+            .collect();
+        Some((visual, odd))
     }
 
     /// How far element `id`'s own `vertical-align` raises its baseline above
@@ -4596,6 +4682,33 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn right_to_left() {
+        let words = |html: &str| {
+            let l = lay(&format!("{BODY}{html}"), 400.0);
+            let mut t: Vec<(f32, String)> = texts(&l)
+                .into_iter()
+                .flat_map(|(x, _, s)| {
+                    s.split(' ')
+                        .filter(|w| !w.is_empty())
+                        .map(move |w| (x, w.to_owned()))
+                        .take(1)
+                })
+                .collect();
+            t.sort_by(|a, b| a.0.total_cmp(&b.0));
+            t.into_iter().map(|(_, w)| w).collect::<Vec<_>>()
+        };
+        // Hebrew words in a left-to-right line swap places, letters reversed.
+        assert_eq!(words("<p>ab אב גד cd</p>"), ["ab", "דג", "בא", "cd"]);
+        // A right-to-left paragraph is right-aligned and reads from the right.
+        let l = lay(&format!("{BODY}<p dir=rtl>אב x</p>"), 400.0);
+        let t = texts(&l);
+        assert!(t.iter().all(|t| t.0 > 300.0), "{t:?}");
+        assert_eq!(words("<p dir=rtl>אב gh ij</p>"), ["gh", "ij", "בא"]);
+        // bdo reverses even Latin text.
+        assert_eq!(words("<p><bdo dir=rtl>abc def</bdo></p>"), ["fed", "cba"]);
     }
 
     #[test]

@@ -75,6 +75,10 @@ pub struct Style {
     /// `Len` is always `Length::Pt` after the cascade.
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// `direction: rtl`.
+    pub rtl: bool,
+    /// Characters take the element's direction whatever their own.
+    pub bidi_override: bool,
     pub text_indent: Size,
     pub text_transform: TextTransform,
     /// Points added after each character.
@@ -213,7 +217,9 @@ impl Style {
             font_weight: 400,
             italic: false,
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
+            rtl: false,
+            bidi_override: false,
             text_indent: Size::Pt(0.0),
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
@@ -1046,6 +1052,9 @@ q q::before { content: '‘' }
 q q::after { content: '’' }
 fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
 legend { padding: 0 2px }
+[dir=rtl], [dir=RTL] { direction: rtl }
+[dir=ltr], [dir=LTR] { direction: ltr }
+bdo[dir] { unicode-bidi: bidi-override }
 input, select, textarea, button { display: inline-block; font-size: 10pt; border: 1px solid #767676;
   padding: 1px 2px; background-color: white; color: black; text-indent: 0; text-align: left }
 input, select { white-space: pre; overflow: hidden }
@@ -1702,6 +1711,8 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
             }
         }
         Decl::TextAlign(a) => s.text_align = *a,
+        Decl::Direction(rtl) => s.rtl = *rtl,
+        Decl::BidiOverride(o) => s.bidi_override = *o,
         Decl::TextIndent(l) => s.text_indent = size(*l),
         Decl::TextTransform(t) => s.text_transform = *t,
         Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),

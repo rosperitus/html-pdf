@@ -401,8 +401,13 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   emoji fonts (CBDT, COLR) are not supported. Fonts that end up drawing nothing are not
   embedded, so it costs nothing to pass a symbol font just in case.
 - Pair kerning from the font's GPOS `kern` feature (or its old `kern` table) is applied, but
-  there is no other text shaping: no ligatures and no complex scripts (Arabic, Devanagari).
-  Latin, Cyrillic and Greek render correctly.
+  there is no other text shaping: no ligatures and no complex scripts such as Devanagari.
+  Latin, Cyrillic, Greek and Hebrew render correctly; Arabic letters are joined through their
+  presentation forms (the font needs them), without OpenType marks or ligatures beyond lam-alef.
+- Right-to-left text follows a reduced bidi algorithm: `dir`/`direction`, `<bdo>` and
+  `unicode-bidi: bidi-override`, words reordered on each line with numbers and Latin kept in
+  order, `text-align: start`/`end` by direction. Words mixing directions keep the first one,
+  and inline boxes around right-to-left words may lose their borders and padding.
 - Hyphenation covers Russian and English only, by built-in rules rather than dictionaries.
   Russian rules split syllables well; English rules are conservative: they find points at
   common suffixes and prefixes and between two consonants, and miss many others. Other
