@@ -285,6 +285,11 @@ pub enum BorderStyle {
     Solid,
     Dashed,
     Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -2214,8 +2219,12 @@ fn border_style(v: &str) -> Option<BorderStyle> {
         "none" | "hidden" => BorderStyle::None,
         "dashed" => BorderStyle::Dashed,
         "dotted" => BorderStyle::Dotted,
-        // ponytail: double and the 3D styles draw solid
-        "solid" | "double" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
+        "solid" => BorderStyle::Solid,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
         _ => return None,
     })
 }

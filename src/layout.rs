@@ -2784,7 +2784,7 @@ fn decor(
             .get(side)
             .copied()
             .unwrap_or(BorderStyle::Solid);
-        out.push(border(style, bx, by, bw, bh, color(side)));
+        border(&mut out, style, side, (bx, by, bw, bh), color(side));
     }
     outline(&mut out, s, (x, y, w, h), radii, cut);
     out
@@ -2975,13 +2975,13 @@ fn outline(
         });
         return;
     }
-    out.push(border(style, left, oy, ow_, ow, color));
-    out.push(border(style, left, oy + oh - ow, ow_, ow, color));
+    border(out, style, 0, (left, oy, ow_, ow), color);
+    border(out, style, 2, (left, oy + oh - ow, ow_, ow), color);
     if !cut[0] {
-        out.push(border(style, left, oy, ow, oh, color));
+        border(out, style, 3, (left, oy, ow, oh), color);
     }
     if !cut[1] {
-        out.push(border(style, right - ow, oy, ow, oh, color));
+        border(out, style, 1, (right - ow, oy, ow, oh), color);
     }
 }
 
@@ -3041,17 +3041,65 @@ fn inline_edge(s: &Style, cw: f32, side: usize) -> (f32, f32) {
     )
 }
 
-fn border(style: BorderStyle, x: f32, y: f32, w: f32, h: f32, color: Color) -> Item {
+/// Draws border `side` (top, right, bottom, left) filling `x, y, w, h`.
+/// The item count depends on the style alone, as decorations reserve by style.
+fn border(
+    out: &mut Vec<Item>,
+    style: BorderStyle,
+    side: usize,
+    (x, y, w, h): (f32, f32, f32, f32),
+    color: Color,
+) {
+    // Lit from the top left: 3D styles shade with a darker tone (CSS 2.1 §8.5.3).
+    let dark = {
+        let k = |v: u8| (u16::from(v) * 2 / 3) as u8;
+        Color {
+            r: k(color.r),
+            g: k(color.g),
+            b: k(color.b),
+            a: color.a,
+        }
+    };
+    let top_left = side == 0 || side == 3;
+    // The part of the side from `a` to `b` of its thickness, from the outer edge.
+    let part = |a: f32, b: f32, color: Color| {
+        let (x, y, w, h) = match side {
+            0 => (x, y + a * h, w, (b - a) * h),
+            2 => (x, y + h - b * h, w, (b - a) * h),
+            3 => (x + a * w, y, (b - a) * w, h),
+            _ => (x + w - b * w, y, (b - a) * w, h),
+        };
+        Item::Rect { x, y, w, h, color }
+    };
+    let (lit, shade) = if top_left {
+        (color, dark)
+    } else {
+        (dark, color)
+    };
     match style {
-        BorderStyle::Dashed | BorderStyle::Dotted => Item::Dashed {
+        BorderStyle::Dashed | BorderStyle::Dotted => out.push(Item::Dashed {
             x,
             y,
             w,
             h,
             color,
             dotted: style == BorderStyle::Dotted,
-        },
-        BorderStyle::Solid | BorderStyle::None => Item::Rect { x, y, w, h, color },
+        }),
+        BorderStyle::Solid | BorderStyle::None => out.push(Item::Rect { x, y, w, h, color }),
+        BorderStyle::Double => {
+            out.push(part(0.0, 1.0 / 3.0, color));
+            out.push(part(2.0 / 3.0, 1.0, color));
+        }
+        BorderStyle::Inset => out.push(part(0.0, 1.0, shade)),
+        BorderStyle::Outset => out.push(part(0.0, 1.0, lit)),
+        BorderStyle::Groove => {
+            out.push(part(0.0, 0.5, shade));
+            out.push(part(0.5, 1.0, lit));
+        }
+        BorderStyle::Ridge => {
+            out.push(part(0.0, 0.5, lit));
+            out.push(part(0.5, 1.0, shade));
+        }
     }
 }
 
@@ -3219,8 +3267,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // top, right, bottom, left
-        assert_eq!(kinds, [Some(false), Some(false), None, Some(true)]);
+        // top, right, bottom (double: two lines), left
+        assert_eq!(kinds, [Some(false), Some(false), None, None, Some(true)]);
+        let shaded = lay(
+            "<div style='border: 3pt inset rgb(90, 90, 90)'>x</div><div style='border: 2pt groove rgb(90, 90, 90)'>y</div>",
+            100.0,
+        );
+        let tones: Vec<u8> = shaded
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { color, .. } if color.a > 0 => Some(color.r),
+                _ => None,
+            })
+            .collect();
+        // Inset: dark top and left; groove: each side dark outside and light inside, or the reverse.
+        assert_eq!(tones, [60, 90, 90, 60, 60, 90, 90, 60, 90, 60, 60, 90]);
     }
 
     #[test]

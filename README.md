@@ -229,8 +229,8 @@ supported and drops the declaration.
 Level 3; `!important` and `inherit` work as in CSS 2.1. A rule with any other selector (pseudo-elements like `::before`,
 the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
-**Properties.** `display`, `margin`, `padding`, `border` (`dashed` and `dotted`; other styles
-draw solid), `border-radius` (circular corners, on boxes and images; borders of several colors
+**Properties.** `display`, `margin`, `padding`, `border` (all styles: `double` as two lines,
+`groove`, `ridge`, `inset` and `outset` shaded from the top left; corners are not mitered), `border-radius` (circular corners, on boxes and images; borders of several colors
 or styles keep square corners), `box-shadow` (the first outer shadow, blur drawn as layers;
 it shows through transparent backgrounds), `outline` and `outline-offset` (painted under the
 content, not over it), `opacity` (on blocks and images; each part of a box
@@ -371,8 +371,6 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   Russian rules split syllables well; English rules are conservative: they find points at
   common suffixes and prefixes and between two consonants, and miss many others. Other
   languages break at spaces and soft hyphens only.
-- `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;
-  alpha in colors (`rgba(0 0 0 / 40%)`, `hsl(210 50% 40% / .5)`) works.
 - GIF, SVG, WebP and interlaced PNG images are skipped.
 - Form controls (`input`, `select`) are not drawn; their text content is.
 

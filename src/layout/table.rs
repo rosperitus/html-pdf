@@ -621,8 +621,13 @@ impl Ctx<'_> {
                     2 => (l.x, top + cell_h - bb, l.w, bb),
                     _ => (l.x, top, bl, cell_h),
                 };
-                self.items
-                    .push(border(s.border_style[side], x, y, w, h, color));
+                border(
+                    &mut self.items,
+                    s.border_style[side],
+                    side,
+                    (x, y, w, h),
+                    color,
+                );
             }
             let offset = match s.vertical_align {
                 VerticalAlign::Middle => (cell_h - l.h) / 2.0,
