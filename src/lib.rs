@@ -240,7 +240,10 @@ fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
             css::Content::Text(t) => t.clone(),
             css::Content::Page => page.to_string(),
             css::Content::Pages => pages.to_string(),
-            css::Content::Attr(_) | css::Content::Counter { .. } => String::new(),
+            css::Content::Attr(_)
+            | css::Content::Counter { .. }
+            | css::Content::TargetPage { .. }
+            | css::Content::Leader(_) => String::new(),
         })
         .collect()
 }
@@ -283,7 +286,32 @@ struct Page {
 /// Most runs of differently named pages laid out apart; later ones join the last.
 const MAX_RUNS: usize = 1000;
 
+/// Lays `html` out once, and again with the pages that `target-counter()`
+/// found when it is used.
+/// ponytail: page numbers of other widths may move targets; a third pass would settle them
 fn paginate(html: &str, opts: &Options) -> Result<Paged> {
+    let targets = style::Targets::default();
+    let paged = paginate_with(html, opts, &targets)?;
+    if !targets.used.get() {
+        return Ok(paged);
+    }
+    let mut pages = std::collections::HashMap::new();
+    for (p, page) in paged.pages.iter().enumerate() {
+        for item in &page.items {
+            if let Item::Anchor { id, .. } = item {
+                let n = i64::try_from(p).unwrap_or(i64::MAX).saturating_add(1);
+                pages.entry(id.clone()).or_insert(n);
+            }
+        }
+    }
+    let targets = style::Targets {
+        pages,
+        ..Default::default()
+    };
+    paginate_with(html, opts, &targets)
+}
+
+fn paginate_with(html: &str, opts: &Options, targets: &style::Targets) -> Result<Paged> {
     if opts.fonts.is_empty() {
         return Err(Error::Font("no fonts given".into()));
     }
@@ -291,7 +319,7 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
     let none = |_: &str| None;
     let resolve: layout::Resolve = opts.resources.as_deref().unwrap_or(&none);
     let mut styled = style::cascade(&dom, resolve);
-    style::insert_pseudos(&mut dom, &mut styled);
+    style::insert_pseudos(&mut dom, &mut styled, targets);
 
     // Each run of content on one named page is laid out on its own, with
     // the rest of the document left out: a change of page is a page break.
@@ -1056,6 +1084,32 @@ mod tests {
         assert_eq!(texts(2), ["Отчёт", "3", "R"]);
         assert_eq!(side_margins(page, 0, (20.0, 20.0), 100.0), (20.0, 20.0));
         assert_eq!(side_margins(page, 1, (20.0, 20.0), 100.0), (30.0, 20.0));
+    }
+
+    #[test]
+    fn table_of_contents() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let src = "<style>@page { size: 200pt 300pt; margin: 10pt } body { margin: 0 }
+             a { display: block } a::after { content: leader(dotted) target-counter(attr(href), page) }
+             h1 { break-before: page }</style>
+             <a href=#x>Start</a><a href=#nowhere>Lost</a><h1>a</h1><h1 id=x>b</h1>";
+        let paged = paginate(src, &opts).unwrap();
+        assert_eq!(paged.pages.len(), 3);
+        let texts: Vec<(f32, &str)> = paged.pages[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { x, text, .. } => Some((*x, text.as_str())),
+                _ => None,
+            })
+            .collect();
+        // Start, its dots, then 3 at the right edge; the unknown target shows no number.
+        assert_eq!(texts[0].1, "Start");
+        assert!(texts[1].1.starts_with(". . ."), "{texts:?}");
+        assert_eq!(texts[2].1, "3");
+        assert!(texts[2].0 > 175.0, "{texts:?}");
+        assert!(texts.iter().all(|t| t.1 != "0"));
     }
 
     #[test]

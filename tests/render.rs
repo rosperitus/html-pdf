@@ -103,6 +103,10 @@ fn survives_hostile_input() {
         laughs.as_str(),
         "<style>@page w { size: 1e30pt 0.0001pt; margin: -1e30pt } @page W { size: landscape } .w { page: w } .n { page: 9x }</style>\
          <div class=w style='position: fixed'>f</div><p class=w>a</p><p class=n style='display: none'>b</p><table><tr><td class=w>c</td><td>d</td></tr></table><span class=w>e</span>g",
+        "<style>a::after{content: leader('') target-counter(attr(href)) target-counter(attr(href, page) leader(((( 'x' }\
+         b::before{content: leader(' ') leader('.') target-counter(attr(id), page, nonsense); display:block; font-size: 0}\
+         i::after{content: leader('.'); font-size: 300pt; letter-spacing: -1e30pt; display: block}</style>\
+         <a href='#'>x</a><b id=q>y</b><i>z</i><table><tr><td><a href='#q'>c</a></td></tr></table>",
         "<p style='outline: 1e38pt solid; outline-offset: -1e38pt; border-radius: 9pt'>a <span style='outline: thick dotted red; outline-offset: -3em'>b</span></p>",
         "<style>@page { size: 100pt 100pt; margin: 0 } @page :first { margin: 1e30pt 0 -1e30pt }</style>\
          <p style='break-before: page'>a</p><div style='position: absolute; bottom: 0'>b</div><div style='position: fixed'>c</div>",

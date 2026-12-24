@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<meta name="description" content="A table of contents made of links whose ::after puts a dot leader and target-counter(attr(href), page): each entry shows the page its chapter starts on, the dots fill the line up to the number, and a long title wraps with the number on its last line">
+<meta name="pages" content="3">
+<meta name="page-1" content="Contents">
+<meta name="page-2" content="One">
+<meta name="page-3" content="Two">
+<style>
+@page { size: 200pt 300pt; margin: 10pt }
+body { margin: 0; font-size: 10pt }
+.toc a { display: block }
+.toc a::after { content: leader('.') target-counter(attr(href), page, lower-roman) }
+h1 { break-before: page; font-size: 10pt }
+</style>
+<p>Contents</p>
+<div class="toc"><a href="#one">One</a><a href="#two">Two, a chapter whose title takes more than one line</a></div>
+<h1 id="one">One</h1>
+<h1 id="two">Two</h1>

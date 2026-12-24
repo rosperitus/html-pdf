@@ -490,6 +490,8 @@ struct Piece {
     edge: Option<(bool, f32)>,
     /// How far `vertical-align` raises the baseline.
     rise: f32,
+    /// `text` is a `leader()` pattern, repeated over the line's free room.
+    leader: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1392,6 +1394,7 @@ impl<'a> Ctx<'a> {
                     link,
                     edge: None,
                     rise,
+                    leader: false,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
                 for c in t.chars() {
@@ -1447,6 +1450,23 @@ impl<'a> Ctx<'a> {
                     piece: Some(out.len()),
                 });
             }
+            NodeData::Element(el) if el.tag == "::leader" => {
+                let mut text = String::new();
+                self.text_content(id, &mut text);
+                out.push(Piece {
+                    node: id,
+                    text,
+                    font: self.font_for(s),
+                    bg,
+                    brk: false,
+                    image: None,
+                    link,
+                    edge: None,
+                    rise,
+                    leader: true,
+                });
+                *prev_space = false;
+            }
             NodeData::Element(el) if s.display != Display::None => {
                 let brk = el.tag == "br";
                 if brk || el.tag == "img" {
@@ -1462,6 +1482,7 @@ impl<'a> Ctx<'a> {
                             link,
                             edge: None,
                             rise: rise + self.baseline_shift(id),
+                            leader: false,
                         });
                         *prev_space = brk;
                     }
@@ -1498,6 +1519,7 @@ impl<'a> Ctx<'a> {
                     link,
                     edge: Some((open, width)),
                     rise,
+                    leader: false,
                 };
                 if boxed {
                     out.push(edge(true, ml + left));
@@ -1612,7 +1634,14 @@ impl<'a> Ctx<'a> {
                 .filter_map(|a| pieces.get(a.piece)?.text.get(a.start..a.end))
                 .map(|t| t.matches(' ').count())
                 .sum();
+            let leaders = line
+                .atoms
+                .iter()
+                .filter(|a| pieces.get(a.piece).is_some_and(|p| p.leader))
+                .count();
+            let leader_w = free / leaders.max(1) as f32;
             let (offset, word_spacing) = match cs.text_align {
+                _ if leaders > 0 => (0.0, 0.0),
                 TextAlign::Left => (0.0, 0.0),
                 TextAlign::Right => (free, 0.0),
                 TextAlign::Center => (free / 2.0, 0.0),
@@ -1648,6 +1677,21 @@ impl<'a> Ctx<'a> {
                         self.place_decor(o, pen + width - mr, true, baseline, w);
                     }
                     pen += width;
+                    continue;
+                }
+                if p.leader {
+                    // Whole patterns, ending where the leader does, so the
+                    // text after it lines up at the right.
+                    let leader_w = first.width + leader_w;
+                    let s = self.style(p.node);
+                    let pw = self.measure(p.font, &p.text, s);
+                    if pw > 0.0 {
+                        let n = (leader_w / pw).floor().min(10_000.0) as usize;
+                        let text = p.text.repeat(n);
+                        let width = pw * n as f32;
+                        self.emit_run(p, &text, pen + leader_w - width, baseline, width, 0.0);
+                    }
+                    pen += leader_w;
                     continue;
                 }
                 if let Some((image, w, h)) = p.image {
@@ -1896,6 +1940,19 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width: 0.0,
                     kind: Kind::Break,
+                    suffix: None,
+                });
+                continue;
+            }
+            if p.leader {
+                // At least two patterns wide; takes the room left on its line once the line is set.
+                let width = 2.0 * self.measure(p.font, &p.text, self.style(p.node));
+                atoms.push(Atom {
+                    piece: i,
+                    start: 0,
+                    end: p.text.len(),
+                    width,
+                    kind: Kind::Word,
                     suffix: None,
                 });
                 continue;
@@ -2634,7 +2691,7 @@ mod tests {
         let fonts = [Font::new(NOTO).unwrap()];
         let mut dom = html::parse(src);
         let mut styled = style::cascade(&dom, &|_| None);
-        style::insert_pseudos(&mut dom, &mut styled);
+        style::insert_pseudos(&mut dom, &mut styled, &Default::default());
         layout(&dom, &styled.styles, &fonts, width, page_h, &|_| None)
     }
 

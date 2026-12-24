@@ -119,6 +119,14 @@ pub enum Content {
     Page,
     /// `counter(pages)`
     Pages,
+    /// `target-counter(attr(name), page, style)`: the page of the element
+    /// the attribute points to (`#id`).
+    TargetPage {
+        attr: String,
+        style: ListStyle,
+    },
+    /// `leader(".")`: the pattern repeated over the rest of the line.
+    Leader(String),
 }
 
 pub struct Selector {
@@ -802,9 +810,12 @@ fn content(value: &str) -> Vec<Content> {
                 let mut args = String::new();
                 if chars.next_if_eq(&'(').is_some() {
                     let mut quote = None;
+                    let mut depth = 0u32;
                     for ch in chars.by_ref() {
                         match (quote, ch) {
-                            (None, ')') => break,
+                            (None, ')') if depth == 0 => break,
+                            (None, ')') => depth -= 1,
+                            (None, '(') => depth += 1,
                             (None, '"' | '\'') => quote = Some(ch),
                             (Some(q), ch) if ch == q => quote = None,
                             _ => {}
@@ -854,6 +865,30 @@ fn content(value: &str) -> Vec<Content> {
                         }
                     }
                     ("attr", _) if !name.is_empty() => out.push(Content::Attr(name)),
+                    // ponytail: only the page counter of the target; target-text is unsupported
+                    ("target-counter", _) => {
+                        let attr = name
+                            .strip_prefix("attr(")
+                            .and_then(|a| a.strip_suffix(')'))
+                            .map(|a| a.trim().to_owned());
+                        let counter = args.get(1).map(|c| c.to_ascii_lowercase());
+                        if let (Some(attr), Some("page"), Some(style)) =
+                            (attr, counter.as_deref(), style(2))
+                        {
+                            out.push(Content::TargetPage { attr, style });
+                        }
+                    }
+                    ("leader", _) => {
+                        let pattern = match name.as_str() {
+                            "dotted" => Some(". ".to_owned()),
+                            "solid" => Some("_".to_owned()),
+                            "space" => Some(" ".to_owned()),
+                            _ => args.first().and_then(|s| unquote(s)),
+                        };
+                        if let Some(p) = pattern.filter(|p| !p.is_empty()) {
+                            out.push(Content::Leader(p));
+                        }
+                    }
                     _ => {}
                 }
             }

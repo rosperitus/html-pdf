@@ -245,45 +245,75 @@ pub struct Styled {
 /// Adds the `::before` and `::after` boxes of `styled` to `dom` as elements
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
-pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled) {
+pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
     let pseudos = std::mem::take(&mut styled.pseudos);
     if pseudos.is_empty() {
         return;
     }
-    for (id, which, style, text) in pseudo_texts(dom, &styled.styles, pseudos) {
+    for (id, which, style, parts) in pseudo_texts(dom, &styled.styles, pseudos, targets) {
         let tag = match which {
             PseudoElement::Before => "::before",
             PseudoElement::After => "::after",
         };
-        let el = dom.nodes.len();
-        let mut children = Vec::new();
-        if !text.is_empty() {
-            children.push(el + 1);
-        }
-        dom.nodes.push(Node {
-            parent: Some(id),
-            children,
-            data: NodeData::Element(Element {
-                tag: tag.to_owned(),
-                attrs: Vec::new(),
-            }),
-        });
-        styled.styles.push(style.clone());
-        if !text.is_empty() {
-            dom.nodes.push(Node {
-                parent: Some(el),
-                children: Vec::new(),
-                data: NodeData::Text(text),
-            });
-            styled.styles.push(style);
-        }
-        if let Some(parent) = dom.nodes.get_mut(id) {
-            match which {
-                PseudoElement::Before => parent.children.insert(0, el),
-                PseudoElement::After => parent.children.push(el),
+        let el = push_node(dom, &mut styled.styles, el_data(tag), id, &style);
+        for (text, leader) in parts {
+            if !text.is_empty() {
+                push_node(dom, &mut styled.styles, NodeData::Text(text), el, &style);
+            }
+            if let Some(pattern) = leader {
+                let inline = Style {
+                    display: Display::Inline,
+                    ..style.clone()
+                };
+                let l = push_node(dom, &mut styled.styles, el_data("::leader"), el, &inline);
+                push_node(dom, &mut styled.styles, NodeData::Text(pattern), l, &inline);
             }
         }
+        // push_node put it last; ::before goes first.
+        if which == PseudoElement::Before
+            && let Some(parent) = dom.nodes.get_mut(id)
+            && parent.children.pop() == Some(el)
+        {
+            parent.children.insert(0, el);
+        }
     }
+}
+
+/// Pages of `#id` targets for `target-counter()`, from an earlier layout.
+#[derive(Default)]
+pub struct Targets {
+    /// Element id to page number, from 1.
+    pub pages: HashMap<String, i64>,
+    /// Set when some `content` asked for a target's page.
+    pub used: std::cell::Cell<bool>,
+}
+
+fn el_data(tag: &str) -> NodeData {
+    NodeData::Element(Element {
+        tag: tag.to_owned(),
+        attrs: Vec::new(),
+    })
+}
+
+/// Appends a node as the last child of `parent`, styled `style`; its index.
+fn push_node(
+    dom: &mut Dom,
+    styles: &mut Vec<Style>,
+    data: NodeData,
+    parent: usize,
+    style: &Style,
+) -> usize {
+    let at = dom.nodes.len();
+    dom.nodes.push(Node {
+        parent: Some(parent),
+        children: Vec::new(),
+        data,
+    });
+    styles.push(style.clone());
+    if let Some(p) = dom.nodes.get_mut(parent) {
+        p.children.push(at);
+    }
+    at
 }
 
 /// Counter names with their values.
@@ -338,10 +368,34 @@ impl Counters {
         }
     }
 
-    fn text(&self, content: &[Content], attr: impl Fn(&str) -> String) -> String {
-        content
-            .iter()
-            .map(|c| match c {
+    /// Text of `content`, cut where leaders go: each leader's pattern
+    /// follows the text before it.
+    fn text(
+        &self,
+        content: &[Content],
+        attr: impl Fn(&str) -> String,
+        targets: &Targets,
+    ) -> Vec<(String, Option<String>)> {
+        let mut out = vec![(String::new(), None)];
+        for c in content {
+            let text = match c {
+                Content::Leader(p) => {
+                    if let Some(last) = out.last_mut() {
+                        last.1 = Some(p.clone());
+                    }
+                    out.push((String::new(), None));
+                    continue;
+                }
+                Content::TargetPage { attr: name, style } => {
+                    let href = attr(name);
+                    let id = href.trim().strip_prefix('#').unwrap_or_default();
+                    targets.used.set(true);
+                    targets
+                        .pages
+                        .get(id)
+                        .map(|&p| crate::layout::counter_text(p, *style))
+                        .unwrap_or_default()
+                }
                 Content::Text(t) => t.clone(),
                 Content::Attr(name) => attr(name),
                 Content::Page | Content::Pages => String::new(),
@@ -371,18 +425,24 @@ impl Counters {
                         None => fmt(stack.last().unwrap_or(&0)),
                     }
                 }
-            })
-            .collect()
+            };
+            if let Some(last) = out.last_mut() {
+                last.0.push_str(&text);
+            }
+        }
+        out
     }
 }
 
 /// Texts of the `::before` and `::after` boxes in `pseudos`, with counters
 /// counted through the document in order.
+#[allow(clippy::type_complexity)]
 fn pseudo_texts(
     dom: &Dom,
     styles: &[Style],
     pseudos: Vec<(usize, PseudoElement, Style)>,
-) -> Vec<(usize, PseudoElement, Style, String)> {
+    targets: &Targets,
+) -> Vec<(usize, PseudoElement, Style, Vec<(String, Option<String>)>)> {
     let mut by_node: HashMap<usize, [Option<Style>; 2]> = HashMap::new();
     for (id, which, style) in pseudos {
         let slot = by_node.entry(id).or_default();
@@ -420,7 +480,7 @@ fn pseudo_texts(
             if let Some(Some(before)) = by_node.get_mut(&c).map(|p| p[0].take()) {
                 counters.apply(&before, &mut own);
                 if let Some(content) = before.content.clone() {
-                    let text = counters.text(&content, |n| attr(c, n));
+                    let text = counters.text(&content, |n| attr(c, n), targets);
                     out.push((c, PseudoElement::Before, before, text));
                 }
             }
@@ -432,7 +492,7 @@ fn pseudo_texts(
             if let Some(Some(after)) = by_node.get_mut(&id).map(|p| p[1].take()) {
                 counters.apply(&after, &mut own);
                 if let Some(content) = after.content.clone() {
-                    let text = counters.text(&content, |n| attr(id, n));
+                    let text = counters.text(&content, |n| attr(id, n), targets);
                     out.push((id, PseudoElement::After, after, text));
                 }
             }
@@ -1611,7 +1671,7 @@ mod tests {
         <ol><li>1<ol><li>1.1</li><li>1.2</li></ol></li><li>2</li></ol><p></p>"#;
         let mut dom = html::parse(src);
         let mut styled = cascade(&dom, &|_| None);
-        insert_pseudos(&mut dom, &mut styled);
+        insert_pseudos(&mut dom, &mut styled, &Default::default());
         let texts: Vec<&str> = dom
             .nodes
             .iter()

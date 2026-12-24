@@ -183,6 +183,17 @@ strings, `attr(name)` and counters; they take any other property, so `content: "
 block; clear: both` clears floats. Other pseudo-elements (`::first-line`, `::marker`) drop
 their rules.
 
+**Tables of contents.** `target-counter(attr(href), page)` shows the page of the element a
+`#id` link points to, and `leader('.')` (or `dotted`, `solid`, `space`) fills the rest of the
+line with the pattern, so the number after it sits at the right edge:
+
+```css
+.toc a::after { content: leader('.') target-counter(attr(href), page) }
+```
+
+The document is laid out twice to learn the pages. A target that does not exist shows no
+number. Only the `page` counter of the target is supported.
+
 **Counters.** `counter-reset`, `counter-set` and `counter-increment` with `counter(name, style)`
 and `counters(name, ".", style)` in `content`, scoped as in CSS Lists 3: numbered headings
 (`h2::before { counter-increment: h2; content: counter(h2) ". " }`) and outline lists 1.2.3.
