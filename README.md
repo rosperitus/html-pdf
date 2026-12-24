@@ -354,7 +354,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   common suffixes and prefixes and between two consonants, and miss many others. Other
   languages break at spaces and soft hyphens only.
 - `double`, `groove`, `ridge`, `inset` and `outset` borders draw solid. There is no `opacity`;
-  alpha in colors (`rgba(0 0 0 / 40%)`) works.
+  alpha in colors (`rgba(0 0 0 / 40%)`, `hsl(210 50% 40% / .5)`) works.
 - GIF, SVG, WebP and interlaced PNG images are skipped.
 - Form controls (`input`, `select`) are not drawn; their text content is.
 

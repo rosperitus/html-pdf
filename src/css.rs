@@ -2276,7 +2276,46 @@ pub fn color(v: &str) -> Option<Color> {
             a: channel(a, 1.0)?,
         });
     }
-    // ponytail: hsl() unsupported
+    if let Some(args) = v.strip_prefix("hsla(").or_else(|| v.strip_prefix("hsl(")) {
+        let parts: Vec<&str> = args
+            .strip_suffix(')')?
+            .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let (h, s, l, a) = match parts.as_slice() {
+            [h, s, l] => (*h, *s, *l, "1"),
+            [h, s, l, a] => (*h, *s, *l, *a),
+            _ => return None,
+        };
+        let hue = match number(h)? {
+            (n, "" | "deg") => n,
+            (n, "turn") => n * 360.0,
+            (n, "rad") => n.to_degrees(),
+            _ => return None,
+        };
+        let pct = |p: &str| match number(p)? {
+            (n, "%" | "") => Some((n / 100.0).clamp(0.0, 1.0)),
+            _ => None,
+        };
+        let (sat, light) = (pct(s)?, pct(l)?);
+        let alpha = match number(a)? {
+            (n, "%") => n / 100.0,
+            (n, "") => n,
+            _ => return None,
+        };
+        // CSS Color 4 §7.1.
+        let f = |n: f32| {
+            let k = (n + hue.rem_euclid(360.0) / 30.0) % 12.0;
+            let c = light - sat * light.min(1.0 - light) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+            (c * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        return Some(Color {
+            r: f(0.0),
+            g: f(8.0),
+            b: f(4.0),
+            a: (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+        });
+    }
     if v == "transparent" {
         return Some(Color {
             r: 0,
@@ -2876,6 +2915,12 @@ mod tests {
         assert_eq!(color("#abc"), c(0xaa, 0xbb, 0xcc, 255));
         assert_eq!(color("#11223380"), c(0x11, 0x22, 0x33, 0x80));
         assert_eq!(color("rgb(255, 0, 50%)"), c(255, 0, 128, 255));
+        assert_eq!(color("hsl(0, 100%, 50%)"), c(255, 0, 0, 255));
+        assert_eq!(color("hsl(120deg 100% 25%)"), c(0, 128, 0, 255));
+        assert_eq!(color("hsla(240, 100%, 50%, .5)"), c(0, 0, 255, 128));
+        assert_eq!(color("hsl(-.5turn 50% 50% / 25%)"), c(64, 191, 191, 64));
+        assert_eq!(color("hsl(30, 0%, 100%)"), c(255, 255, 255, 255));
+        assert_eq!(color("hsl(1x, 0%, 0%)"), None);
         assert_eq!(color("rgba(0 0 0 / 0.5)"), c(0, 0, 0, 128));
         assert_eq!(color("rebeccapurple"), c(0x66, 0x33, 0x99, 255));
         assert_eq!(color("#ab"), None);
