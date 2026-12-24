@@ -4451,6 +4451,32 @@ mod tests {
     }
 
     #[test]
+    fn first_letter() {
+        let l = lay(
+            &format!(
+                "{BODY}<style>p::first-letter {{ color: red }} .d::first-letter {{ float: left; font-size: 30pt }}</style>\
+                 <p> «Ab» cd</p><p><img src=x>no</p><p class=d><span>Drop</span> cap</p><p></p><p>"
+            ),
+            200.0,
+        );
+        let red: Vec<&str> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, color, .. } if color.r == 255 => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(red, ["«A", "D"]);
+        let t = texts(&l);
+        assert!(t.iter().any(|t| t.2 == "b» cd"), "{t:?}");
+        // The floated capital sits left of the rest of its line.
+        let d = t.iter().find(|t| t.2 == "D").map(|t| t.0);
+        let rest = t.iter().find(|t| t.2 == "rop").map(|t| t.0);
+        assert!(d == Some(0.0) && rest > Some(15.0), "{t:?}");
+    }
+
+    #[test]
     fn list_markers() {
         let l = lay(
             &format!(

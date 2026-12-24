@@ -287,7 +287,12 @@ pub struct Styled {
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
 pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
-    let pseudos = std::mem::take(&mut styled.pseudos);
+    let (letters, pseudos): (Vec<_>, Vec<_>) = std::mem::take(&mut styled.pseudos)
+        .into_iter()
+        .partition(|p| p.1 == PseudoElement::FirstLetter);
+    for (id, _, style) in letters {
+        first_letter(dom, &mut styled.styles, id, &style);
+    }
     if pseudos.is_empty() {
         return;
     }
@@ -296,6 +301,7 @@ pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
             PseudoElement::Before => "::before",
             PseudoElement::After => "::after",
             PseudoElement::Marker => "::marker",
+            PseudoElement::FirstLetter => continue,
         };
         // A marker stays out of the flow; layout draws it from this node.
         let style = if which == PseudoElement::Marker {
@@ -337,6 +343,106 @@ pub struct Targets {
     pub pages: HashMap<String, i64>,
     /// Set when some `content` asked for a target's page.
     pub used: std::cell::Cell<bool>,
+}
+
+/// Wraps the first letter of block `id`, with the punctuation before it, in a
+/// `::first-letter` element styled `style` (CSS Pseudo-Elements 4 §2.3).
+/// ponytail: the letter inherits from the block, not from an inline element
+/// it sits in; text from ::before is not looked at
+fn first_letter(dom: &mut Dom, styles: &mut Vec<Style>, id: usize, style: &Style) {
+    // The first text in the flow, depth-first, before any image or line break.
+    let mut stack = vec![id];
+    let mut found = None;
+    while let Some(n) = stack.pop() {
+        let Some(node) = dom.nodes.get(n) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Text(t) if !t.trim().is_empty() => {
+                found = Some(n);
+                break;
+            }
+            NodeData::Element(el) if n != id => {
+                let s = styles.get(n);
+                let out_of_flow = s.is_none_or(|s| {
+                    s.display == Display::None
+                        || s.float != Side::None
+                        || matches!(s.position, Position::Absolute | Position::Fixed)
+                });
+                if matches!(el.tag.as_str(), "img" | "br" | "svg" | "input") {
+                    return;
+                }
+                if out_of_flow || el.tag.starts_with("::") {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if n == id || dom.element(n).is_some() {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    let Some(text_id) = found else {
+        return;
+    };
+    let Some(NodeData::Text(text)) = dom.nodes.get(text_id).map(|n| &n.data) else {
+        return;
+    };
+    let start = text.len() - text.trim_start().len();
+    let mut end = start;
+    for (i, c) in text[start..].char_indices() {
+        end = start + i + c.len_utf8();
+        if !c.is_ascii_punctuation() && !matches!(c, '«' | '»' | '“' | '”' | '„' | '‘' | '’')
+        {
+            break;
+        }
+    }
+    let (before, letter, rest) = (
+        text.get(..start).unwrap_or_default().to_owned(),
+        text.get(start..end).unwrap_or_default().to_owned(),
+        text.get(end..).unwrap_or_default().to_owned(),
+    );
+    let Some(parent) = dom.nodes.get(text_id).and_then(|n| n.parent) else {
+        return;
+    };
+    let text_style = styles.get(text_id).cloned().unwrap_or_else(Style::initial);
+    // The text node keeps what comes before the letter; the letter and the rest follow it.
+    if let Some(node) = dom.nodes.get_mut(text_id) {
+        node.data = NodeData::Text(before);
+    }
+    let tail = push_node(dom, styles, NodeData::Text(rest), parent, &text_style);
+    if let Some(p) = dom.nodes.get_mut(parent) {
+        p.children.pop();
+        let at = p
+            .children
+            .iter()
+            .position(|&c| c == text_id)
+            .map_or(0, |i| i + 1);
+        p.children.insert(at, tail);
+    }
+    // Floats are laid out only as children of the block: a floated letter
+    // goes there, before the inline element holding the text.
+    let (home, next) = if style.float == Side::None {
+        (parent, tail)
+    } else {
+        let mut top = text_id;
+        while let Some(p) = dom
+            .nodes
+            .get(top)
+            .and_then(|n| n.parent)
+            .filter(|&p| p != id)
+        {
+            top = p;
+        }
+        (id, top)
+    };
+    let el = push_node(dom, styles, el_data("::first-letter"), home, style);
+    push_node(dom, styles, NodeData::Text(letter), el, style);
+    if let Some(p) = dom.nodes.get_mut(home) {
+        p.children.pop();
+        let at = p.children.iter().position(|&c| c == next).unwrap_or(0);
+        p.children.insert(at, el);
+    }
 }
 
 fn el_data(tag: &str) -> NodeData {
@@ -503,6 +609,7 @@ fn pseudo_texts(
             PseudoElement::Before => 0,
             PseudoElement::After => 1,
             PseudoElement::Marker => 2,
+            PseudoElement::FirstLetter => continue,
         };
         slot[i] = Some(style);
     }
@@ -697,6 +804,7 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
                         PseudoElement::Before,
                         PseudoElement::After,
                         PseudoElement::Marker,
+                        PseudoElement::FirstLetter,
                     ] {
                         let rules = (&sheet, pseudo_rules.as_slice());
                         if let Some(p) = compute_pseudo(&tree, id, &s, rules, which, root_font_size)
@@ -872,6 +980,8 @@ fn compute_pseudo(
     let s = computed(parent, &decls, rem);
     let shown = if which == PseudoElement::Marker {
         parent.display == Display::ListItem
+    } else if which == PseudoElement::FirstLetter {
+        !matches!(parent.display, Display::Inline | Display::None)
     } else {
         s.content.is_some() && s.display != Display::None
     };

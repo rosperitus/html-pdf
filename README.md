@@ -188,8 +188,10 @@ elements are ignored.
 **Generated content.** `::before` and `::after` (also with one colon) with `content` made of
 strings, `attr(name)` and counters; they take any other property, so `content: ""; display:
 block; clear: both` clears floats. `::marker` styles a list item's marker (color, font) and
-replaces its text with `content`, counters included. Other pseudo-elements (`::first-line`)
-drop their rules.
+replaces its text with `content`, counters included. `::first-letter` styles a block's first
+letter and the punctuation before it; with `float: left` and a large `font-size` it makes a
+drop cap. It inherits from the block, not from an inline element the letter sits in. Other
+pseudo-elements (`::first-line`) drop their rules.
 
 **Tables of contents.** `target-counter(attr(href), page)` shows the page of the element a
 `#id` link points to, and `leader('.')` (or `dotted`, `solid`, `space`) fills the rest of the

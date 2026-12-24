@@ -194,6 +194,7 @@ pub enum PseudoElement {
     Before,
     After,
     Marker,
+    FirstLetter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1209,6 +1210,7 @@ fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
         "before" => return Some(Pseudo::Element(PseudoElement::Before)),
         "after" => return Some(Pseudo::Element(PseudoElement::After)),
         "marker" if double => return Some(Pseudo::Element(PseudoElement::Marker)),
+        "first-letter" => return Some(Pseudo::Element(PseudoElement::FirstLetter)),
         // Other pseudo-elements generate nothing this engine draws.
         _ if double => return None,
         _ => {}
