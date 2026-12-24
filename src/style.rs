@@ -79,6 +79,8 @@ pub struct Style {
     pub content: Option<Rc<[Content]>>,
     /// Named page from `page`, inherited as `auto` resolves it.
     pub page: Option<Rc<str>>,
+    /// `string-set`, for `string()` in margin boxes.
+    pub string_set: Option<crate::css::StringSets>,
     /// `counter-reset`, `counter-set` and `counter-increment`, in that order.
     pub counters: Option<Rc<[CounterList; 3]>>,
     /// Custom properties, inherited, with their own `var()`s resolved.
@@ -180,6 +182,7 @@ impl Style {
             hyphens: Hyphens::Manual,
             content: None,
             page: None,
+            string_set: None,
             counters: None,
             vars: None,
             break_before: Break::Auto,
@@ -229,6 +232,7 @@ impl Style {
             flex: FlexStyle::default(),
             content: None,
             counters: None,
+            string_set: None,
             ..parent.clone()
         }
     }
@@ -398,7 +402,9 @@ impl Counters {
                 }
                 Content::Text(t) => t.clone(),
                 Content::Attr(name) => attr(name),
-                Content::Page | Content::Pages => String::new(),
+                Content::Page | Content::Pages | Content::Own | Content::Named { .. } => {
+                    String::new()
+                }
                 Content::Counter {
                     name,
                     style,
@@ -1059,6 +1065,9 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Content(c) => s.content = c.clone(),
         Decl::Opacity(v) => s.opacity = *v,
         Decl::TextOverflow(e) => s.text_overflow_ellipsis = *e,
+        Decl::StringSet(sets) => {
+            s.string_set = (!sets.is_empty()).then(|| sets.clone());
+        }
         Decl::Page(name) => {
             if name.is_some() {
                 s.page = name.clone();

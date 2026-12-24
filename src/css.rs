@@ -103,6 +103,9 @@ pub struct MarginBox {
     pub decls: Vec<(Decl, bool)>,
 }
 
+/// `string-set` names with the `content` they take.
+pub type StringSets = Rc<[(String, Vec<Content>)]>;
+
 /// A piece of a `content` value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Content {
@@ -127,6 +130,13 @@ pub enum Content {
     },
     /// `leader(".")`: the pattern repeated over the rest of the line.
     Leader(String),
+    /// `content()` in `string-set`: the element's text.
+    Own,
+    /// `string(name)` in margin boxes; `last` for `string(name, last)`.
+    Named {
+        name: String,
+        last: bool,
+    },
 }
 
 pub struct Selector {
@@ -466,6 +476,8 @@ pub enum Decl {
     NewContext(usize, bool),
     /// `page`: the named page the element goes on; `None` is `auto`.
     Page(Option<Rc<str>>),
+    /// `string-set`: names with the values they take.
+    StringSet(StringSets),
     /// `text-overflow`: `ellipsis` (true) or `clip`.
     TextOverflow(bool),
     /// `opacity`, from 0 to 1.
@@ -878,6 +890,12 @@ fn content(value: &str) -> Vec<Content> {
                             out.push(Content::TargetPage { attr, style });
                         }
                     }
+                    ("content", "" | "text") => out.push(Content::Own),
+                    // ponytail: `start` and `first-except` act as `first`
+                    ("string", _) if !name.is_empty() => out.push(Content::Named {
+                        name,
+                        last: args.get(1).is_some_and(|a| a.eq_ignore_ascii_case("last")),
+                    }),
                     ("leader", _) => {
                         let pattern = match name.as_str() {
                             "dotted" => Some(". ".to_owned()),
@@ -1230,7 +1248,7 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             continue;
         };
         let name = name.trim().to_ascii_lowercase();
-        if name == "content" {
+        if name == "content" || name == "string-set" {
             // Strings keep their case.
             let raw = value.trim();
             let (raw, important) = match raw.rfind('!') {
@@ -1239,6 +1257,20 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
                 }
                 _ => (raw, false),
             };
+            if name == "string-set" {
+                let sets: Vec<(String, Vec<Content>)> = split_top(raw, |c| c == ',')
+                    .into_iter()
+                    .filter_map(|set| {
+                        let set = set.trim();
+                        let end = set.find(|c: char| !is_ident(c)).unwrap_or(set.len());
+                        let name = set.get(..end)?.to_ascii_lowercase();
+                        (!name.is_empty() && name != "none")
+                            .then(|| (name, content(set.get(end..).unwrap_or_default())))
+                    })
+                    .collect();
+                out.push((Decl::StringSet(Rc::from(sets)), important));
+                continue;
+            }
             let parsed = match raw.to_ascii_lowercase().as_str() {
                 "normal" | "none" => None,
                 _ => Some(Rc::from(content(raw))),

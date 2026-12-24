@@ -89,6 +89,12 @@ pub enum Item {
         y: f32,
         id: String,
     },
+    /// Top of an element with `string-set`: `name` takes `value` from here on.
+    Mark {
+        y: f32,
+        name: String,
+        value: String,
+    },
     /// Top of an `h1`–`h6`, an entry in the document outline.
     Heading {
         y: f32,
@@ -125,7 +131,7 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
+            Item::Anchor { y, .. } | Item::Heading { y, .. } | Item::Mark { y, .. } => *y += dy,
             Item::Unclip => {}
         }
     }
@@ -144,6 +150,7 @@ impl Item {
             Item::Link { .. }
             | Item::Anchor { .. }
             | Item::Heading { .. }
+            | Item::Mark { .. }
             | Item::Clip { .. }
             | Item::Unclip => {}
         }
@@ -1173,6 +1180,25 @@ impl<'a> Ctx<'a> {
                 self.items.push(Item::Anchor {
                     y: top,
                     id: anchor.to_owned(),
+                });
+            }
+            // ponytail: counter() in string-set shows nothing; a counter in ::before shows through content()
+            for (name, parts) in self.style(id).string_set.iter().flat_map(|s| s.iter()) {
+                let mut value = String::new();
+                for part in parts {
+                    match part {
+                        crate::css::Content::Text(t) => value.push_str(t),
+                        crate::css::Content::Attr(a) => {
+                            value.push_str(el.attr(a).unwrap_or_default())
+                        }
+                        crate::css::Content::Own => self.text_content(id, &mut value),
+                        _ => {}
+                    }
+                }
+                self.items.push(Item::Mark {
+                    y: top,
+                    name: name.clone(),
+                    value: value.split_whitespace().collect::<Vec<_>>().join(" "),
                 });
             }
             if let Some(level) = heading_level(&el.tag) {

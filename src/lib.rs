@@ -27,6 +27,7 @@ pub use error::{Error, Result};
 pub struct ReadmeDoctests;
 pub use font::Font;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use css::Length;
@@ -119,7 +120,10 @@ impl Pager {
         }
         // Content on a page an open clip does not reach is clipped away;
         // link targets and outline entries draw nothing and stay.
-        let ink = !matches!(item, Item::Anchor { .. } | Item::Heading { .. });
+        let ink = !matches!(
+            item,
+            Item::Anchor { .. } | Item::Heading { .. } | Item::Mark { .. }
+        );
         if ink && self.open.iter().any(|(_, c)| !self.reaches(c, p)) {
             return Ok(());
         }
@@ -233,17 +237,63 @@ fn page_boxes(rule: &css::PageRule, index: usize) -> [Option<&css::MarginBox>; 6
 }
 
 /// Text of a page-margin box on page `page` of `pages`.
-fn margin_text(content: &[css::Content], page: usize, pages: usize) -> String {
+/// `strings` holds, per `string-set` name, its first and last value on the page.
+fn margin_text(
+    content: &[css::Content],
+    page: usize,
+    pages: usize,
+    strings: &HashMap<String, [String; 2]>,
+) -> String {
     content
         .iter()
         .map(|c| match c {
             css::Content::Text(t) => t.clone(),
             css::Content::Page => page.to_string(),
             css::Content::Pages => pages.to_string(),
+            css::Content::Named { name, last } => strings
+                .get(name)
+                .and_then(|v| v.get(usize::from(*last)))
+                .cloned()
+                .unwrap_or_default(),
             css::Content::Attr(_)
             | css::Content::Counter { .. }
             | css::Content::TargetPage { .. }
-            | css::Content::Leader(_) => String::new(),
+            | css::Content::Leader(_)
+            | css::Content::Own => String::new(),
+        })
+        .collect()
+}
+
+/// For each page, every `string-set` name with its first and last value
+/// there: the last one set before the page, then the page's own.
+fn running_strings(pages: &[Page]) -> Vec<HashMap<String, [String; 2]>> {
+    let mut carried: HashMap<String, String> = HashMap::new();
+    pages
+        .iter()
+        .map(|page| {
+            let mut marks: Vec<(f32, &str, &str)> = page
+                .items
+                .iter()
+                .filter_map(|i| match i {
+                    Item::Mark { y, name, value } => Some((*y, name.as_str(), value.as_str())),
+                    _ => None,
+                })
+                .collect();
+            marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut strings: HashMap<String, [String; 2]> = carried
+                .iter()
+                .map(|(k, v)| (k.clone(), [v.clone(), v.clone()]))
+                .collect();
+            let mut seen = std::collections::HashSet::new();
+            for &(_, name, value) in &marks {
+                let entry = strings.entry(name.to_owned()).or_default();
+                if seen.insert(name) {
+                    entry[0] = value.to_owned();
+                }
+                entry[1] = value.to_owned();
+                carried.insert(name.to_owned(), value.to_owned());
+            }
+            strings
         })
         .collect()
 }
@@ -616,6 +666,7 @@ fn paginate_run(
             Item::Image { y, .. }
             | Item::Link { y, .. }
             | Item::Anchor { y, .. }
+            | Item::Mark { y, .. }
             | Item::Heading { y, .. } => pager.put(page(y), item)?,
             Item::Clip { .. } => {
                 pager.open.push((pager.next_clip, item));
@@ -644,7 +695,12 @@ fn paginate_run(
     let fixed: Vec<Item> = lay
         .fixed
         .iter()
-        .filter(|i| !matches!(i, Item::Anchor { .. } | Item::Heading { .. }))
+        .filter(|i| {
+            !matches!(
+                i,
+                Item::Anchor { .. } | Item::Heading { .. } | Item::Mark { .. }
+            )
+        })
         .take(per_page)
         .map(|i| i.clone().shifted(ml, mt))
         .collect();
@@ -725,7 +781,9 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         })
         .collect();
     let count = pages.len();
+    let strings = running_strings(&pages);
     for (index, page) in pages.iter().enumerate() {
+        let strings = strings.get(index).cloned().unwrap_or_default();
         let (pw, ph) = page.size;
         let [mt, mr, mb, ml] = page.margin;
         doc.add_page(pw, ph);
@@ -737,7 +795,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             .iter()
             .filter(|(b, _, _)| shown.iter().flatten().any(|s| std::ptr::eq(*s, *b)));
         for (b, s, font) in page_boxes {
-            let text = margin_text(&b.content, index + 1, count);
+            let text = margin_text(&b.content, index + 1, count, &strings);
             let Some(f) = opts
                 .fonts
                 .get(*font)
@@ -803,7 +861,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     }
                 }
                 Item::Heading { y, level, text } => doc.bookmark(*level, text, index, *y),
-                Item::Anchor { .. } => {}
+                Item::Anchor { .. } | Item::Mark { .. } => {}
                 Item::Text {
                     x,
                     y,
@@ -1074,7 +1132,7 @@ mod tests {
             page_boxes(page, index)
                 .iter()
                 .flatten()
-                .map(|b| margin_text(&b.content, index + 1, 9))
+                .map(|b| margin_text(&b.content, index + 1, 9, &HashMap::new()))
                 .filter(|t| !t.is_empty())
                 .collect()
         };
@@ -1113,6 +1171,34 @@ mod tests {
     }
 
     #[test]
+    fn running_headers() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let src = "<style>@page { size: 200pt 300pt; margin: 10pt } body { margin: 0 }
+             h1 { string-set: ch 'Ch. ' content() ' ' attr(title), none } h2 { string-set: s content(text) }
+             .b { break-before: page }</style>
+             <p>title</p><h1 class=b title=t>One</h1><h2>a</h2><h2>b</h2><p class=b>more</p><h1 class=b>Two</h1>";
+        let paged = paginate(src, &opts).unwrap();
+        let strings = running_strings(&paged.pages);
+        let get = |p: usize, name: &str| strings[p].get(name).cloned();
+        assert_eq!(get(0, "ch"), None);
+        assert_eq!(get(1, "ch"), Some(["Ch. One t".into(), "Ch. One t".into()]));
+        assert_eq!(get(1, "s"), Some(["a".into(), "b".into()]));
+        // Carried over onto a page that sets nothing.
+        assert_eq!(get(2, "s"), Some(["b".into(), "b".into()]));
+        assert_eq!(get(3, "ch").map(|v| v[0].clone()), Some("Ch. Two".into()));
+        let mut sheet = css::Sheet::default();
+        css::parse_sheet(
+            "@page { @top-left { content: string(ch) '|' string(s, last) } }",
+            &mut sheet,
+        );
+        assert_eq!(
+            margin_text(&sheet.page.boxes[0].content, 3, 4, &strings[1]),
+            "Ch. One t|b"
+        );
+    }
+
+    #[test]
     fn margin_box_text() {
         let mut sheet = css::Sheet::default();
         css::parse_sheet(
@@ -1123,9 +1209,15 @@ mod tests {
         let boxes = &sheet.page.boxes;
         assert_eq!(boxes.len(), 2);
         assert_eq!(boxes[0].at, 5);
-        assert_eq!(margin_text(&boxes[0].content, 2, 7), "Стр. 2 из 7");
+        assert_eq!(
+            margin_text(&boxes[0].content, 2, 7, &HashMap::new()),
+            "Стр. 2 из 7"
+        );
         assert_eq!(boxes[0].decls.len(), 1);
-        assert_eq!(margin_text(&boxes[1].content, 1, 1), "Итог");
+        assert_eq!(
+            margin_text(&boxes[1].content, 1, 1, &HashMap::new()),
+            "Итог"
+        );
         assert_eq!(sheet.page.margin[0], Some(Length::Pt(72.0 * 2.0 / 2.54)));
         let mut escaped = css::Sheet::default();
         css::parse_sheet(
@@ -1133,7 +1225,7 @@ mod tests {
             &mut escaped,
         );
         assert_eq!(
-            margin_text(&escaped.page.boxes[0].content, 1, 1),
+            margin_text(&escaped.page.boxes[0].content, 1, 1, &HashMap::new()),
             "Отчёт №5 \"x\""
         );
     }

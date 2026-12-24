@@ -276,6 +276,19 @@ letter, legal, ledger) and `landscape`. Headers and footers go in margin boxes:
 @page :first { @top-right { content: none } }  /* a title page without the header */
 ```
 
+Running headers take text from the document: `string-set` on an element stores its text
+(`content()`), strings and `attr()` under a name, and `string(name)` in a margin box shows
+the first value set on the page, or the last one set before it. `string(name, last)` takes
+the last one on the page instead:
+
+```css
+h1 { string-set: chapter content() }
+@page { @top-center { content: string(chapter) } }
+```
+
+Only blocks set strings, and `counter()` inside `string-set` shows nothing; a number from an
+`h1::before` counter is part of `content()`.
+
 `@page :first`, `:left` and `:right` rules override the plain one on the pages they select;
 the first page is a right page. Their margin boxes replace the plain rule's box at the same
 position (`content: none` hides it), and their `margin-left` and `margin-right` move the page
