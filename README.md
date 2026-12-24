@@ -193,6 +193,12 @@ letter and the punctuation before it; with `float: left` and a large `font-size`
 drop cap. It inherits from the block, not from an inline element the letter sits in. Other
 pseudo-elements (`::first-line`) drop their rules.
 
+**Footnotes.** `float: footnote` moves an element to the bottom of the page its call is on,
+under a short rule; a superscript number takes its place in the text and `1. ` starts the
+note. Lines move to the next page to leave the notes room. Notes called from table cells,
+columns, flex or grid items do not reserve room, and a footnote inside another stays in its
+text. `::footnote-call` and `::footnote-marker` cannot be styled.
+
 **Tables of contents.** `target-counter(attr(href), page)` shows the page of the element a
 `#id` link points to, and `leader('.')` (or `dotted`, `solid`, `space`) fills the rest of the
 line with the pattern, so the number after it sits at the right edge:

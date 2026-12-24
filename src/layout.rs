@@ -122,6 +122,12 @@ pub enum Item {
         radii: [f32; 4],
     },
     Unclip,
+    /// Where the call of footnote `note` is; the note goes to the bottom
+    /// of this page. Draws nothing.
+    Note {
+        y: f32,
+        note: usize,
+    },
 }
 
 /// What a [`Item::Background`] is painted with; coordinates are absolute.
@@ -180,7 +186,10 @@ impl Item {
                 *y += dy;
                 fill.shift(dx, dy);
             }
-            Item::Anchor { y, .. } | Item::Heading { y, .. } | Item::Mark { y, .. } => *y += dy,
+            Item::Anchor { y, .. }
+            | Item::Heading { y, .. }
+            | Item::Mark { y, .. }
+            | Item::Note { y, .. } => *y += dy,
             Item::Unclip => {}
         }
     }
@@ -200,6 +209,7 @@ impl Item {
             | Item::Anchor { .. }
             | Item::Heading { .. }
             | Item::Mark { .. }
+            | Item::Note { .. }
             | Item::Clip { .. }
             | Item::Unclip => {}
         }
@@ -260,6 +270,7 @@ pub fn layout_from(
         image_ids: HashMap::new(),
         ordinal: 0,
         inside_marker: None,
+        notes: Vec::new(),
         atomic_depth: 0,
         page_h: page_height,
         first_top,
@@ -292,6 +303,7 @@ pub fn layout_from(
         }
         cx.absolute(p, page);
     }
+    cx.place_notes(flow.y + flow.collapsed());
     if cx.floats.is_empty() && cx.positioned.is_empty() {
         return Layout {
             items: cx.items,
@@ -345,6 +357,9 @@ fn paint_order(
 /// Tolerance for float comparisons against page boundaries.
 const EPS: f32 = 0.01;
 
+/// Space between the content and the footnote rule, and the rule and the notes.
+const NOTE_GAP: f32 = 6.0;
+
 /// Inline blocks nested deeper than this flow as inline content, which
 /// bounds the recursion of laying each one out on its own.
 const MAX_ATOMIC_DEPTH: u32 = 32;
@@ -364,6 +379,8 @@ struct Flow {
     first_top: f32,
     /// Top and baseline of every line placed so far, in order.
     line_tops: Vec<(f32, f32)>,
+    /// Room kept at the bottom of each page for its footnotes.
+    reserve: Vec<f32>,
 }
 
 /// Flow and output state to roll back to when content moves to the next page.
@@ -378,9 +395,50 @@ struct Mark {
     floats: usize,
     pending: usize,
     positioned: usize,
+    reserve: Vec<f32>,
 }
 
 impl Flow {
+    fn page_index(&self, y: f32) -> usize {
+        if self.paged() {
+            ((y + EPS) / self.page_h).floor().max(0.0) as usize
+        } else {
+            0
+        }
+    }
+
+    /// Room kept for footnotes on the page holding `y`.
+    fn reserved(&self, y: f32) -> f32 {
+        self.reserve.get(self.page_index(y)).copied().unwrap_or(0.0)
+    }
+
+    /// Room footnotes `h` tall take on the page holding `y`, the rule
+    /// above the first ones included.
+    fn note_room(&self, y: f32, h: f32) -> f32 {
+        if h <= 0.0 {
+            0.0
+        } else if self.reserved(y) > 0.0 {
+            h
+        } else {
+            h + 2.0 * NOTE_GAP
+        }
+    }
+
+    /// Keeps room for footnotes `h` tall on the page holding `y`.
+    fn keep(&mut self, y: f32, h: f32) {
+        if !self.paged() || h <= 0.0 {
+            return;
+        }
+        let room = self.note_room(y, h);
+        let p = self.page_index(y);
+        if self.reserve.len() <= p {
+            self.reserve.resize(p + 1, 0.0);
+        }
+        if let Some(r) = self.reserve.get_mut(p) {
+            *r += room;
+        }
+    }
+
     fn paged(&self) -> bool {
         self.page_h.is_finite() && self.page_h > 0.0
     }
@@ -412,7 +470,9 @@ impl Flow {
     /// Whether a box of height `h` at `top` runs past the end of its page.
     /// A box already at the top of a page never does: moving it gains nothing.
     fn crosses(&self, top: f32, h: f32) -> bool {
-        self.paged() && !self.at_page_top(top) && top + h > self.next_page(top) + EPS
+        self.paged()
+            && !self.at_page_top(top)
+            && top + h > self.next_page(top) - self.reserved(top) + EPS
     }
 
     /// Forced break: continue on the next page, dropping margins before it.
@@ -492,6 +552,8 @@ struct Ctx<'a> {
     /// An `inside` list marker waiting for the item's first line: the node
     /// styling it and its text.
     inside_marker: Option<(usize, String)>,
+    /// Footnote bodies laid out from their top-left corner, with their height.
+    notes: Vec<(Vec<Item>, f32)>,
     /// Inline blocks being laid out inside one another.
     atomic_depth: u32,
     page_h: f32,
@@ -632,6 +694,7 @@ impl<'a> Ctx<'a> {
             floats: self.floats.len(),
             pending: self.pending.len(),
             positioned: self.positioned.len(),
+            reserve: flow.reserve.clone(),
         }
     }
 
@@ -646,6 +709,7 @@ impl<'a> Ctx<'a> {
         self.floats.truncate(m.floats);
         self.pending.truncate(m.pending);
         self.positioned.truncate(m.positioned);
+        flow.reserve.clone_from(&m.reserve);
     }
 
     /// The nearest positioned ancestor of `id`.
@@ -931,6 +995,7 @@ impl<'a> Ctx<'a> {
                 | Item::Link { y, .. }
                 | Item::Anchor { y, .. }
                 | Item::Mark { y, .. }
+                | Item::Note { y, .. }
                 | Item::Heading { y, .. }
                 | Item::Background { y, .. }
                 | Item::Clip { y, .. } => *y,
@@ -1045,6 +1110,97 @@ impl<'a> Ctx<'a> {
             w,
             h,
             baseline,
+        }
+    }
+
+    /// Lays out footnote `id` as a block as wide as the page: its items and height.
+    /// ponytail: notes called from table cells, columns, flex or grid items and
+    /// inline blocks reserve no room, so their page's content may run over them
+    fn note_box(&mut self, id: usize) -> (Vec<Item>, f32) {
+        let mut sub = Flow {
+            page_h: f32::INFINITY,
+            ..Flow::default()
+        };
+        let (start, floats, positioned) =
+            (self.items.len(), self.floats.len(), self.positioned.len());
+        let (static_pos, link, outer) = (self.static_pos, self.link, self.flex_item.take());
+        self.atomic_depth += 1;
+        self.block(id, 0.0, self.width, &mut sub);
+        (self.static_pos, self.link, self.flex_item) = (static_pos, link, outer);
+        self.atomic_depth -= 1;
+        self.floats.truncate(floats);
+        self.positioned.truncate(positioned);
+        let h = (sub.y + sub.collapsed()).max(0.0);
+        (self.items.split_off(start.min(self.items.len())), h)
+    }
+
+    /// Puts footnote bodies at the bottom of the pages of their calls, in
+    /// call order, under a short rule; unpaged, below the content ending at `end`.
+    fn place_notes(&mut self, end: f32) {
+        const GAP: f32 = NOTE_GAP;
+        let calls: Vec<(f32, usize)> = self
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Note { y, note } => Some((*y, *note)),
+                _ => None,
+            })
+            .collect();
+        if calls.is_empty() {
+            return;
+        }
+        let paged = self.page_h.is_finite() && self.page_h > 0.0;
+        let page = |y: f32| {
+            if paged {
+                ((y + EPS) / self.page_h).floor().max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let mut by_page: Vec<(f32, Vec<usize>)> = Vec::new();
+        for (y, note) in calls {
+            let p = page(y);
+            match by_page.last_mut() {
+                Some((q, notes)) if *q == p => notes.push(note),
+                _ => by_page.push((p, vec![note])),
+            }
+        }
+        for (p, notes) in by_page {
+            let total: f32 = notes
+                .iter()
+                .filter_map(|&n| self.notes.get(n))
+                .map(|n| n.1)
+                .sum();
+            // ponytail: notes taller than their page run onto the next one, over its content
+            let mut y = if paged {
+                ((p + 1.0) * self.page_h - total).max(p * self.page_h + 2.0 * GAP)
+            } else {
+                end + 2.0 * GAP
+            };
+            self.items.push(Item::Rect {
+                x: 0.0,
+                y: y - GAP,
+                w: (self.width / 3.0).max(0.0),
+                h: 0.5,
+                color: Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+            });
+            for n in notes {
+                let Some((items, h)) = self
+                    .notes
+                    .get_mut(n)
+                    .map(|n| (std::mem::take(&mut n.0), n.1))
+                else {
+                    continue;
+                };
+                self.items
+                    .extend(items.into_iter().map(|i| i.shifted(0.0, y)));
+                y += h;
+            }
         }
     }
 
@@ -1183,6 +1339,7 @@ impl<'a> Ctx<'a> {
                 {
                     false
                 }
+                _ if self.style(id).footnote => false,
                 _ if self.style(id).float != Side::None => true,
                 // ponytail: an inline containing blocks becomes a block; its inline decorations are lost
                 Display::Inline => self.contains_block(id),
@@ -1844,6 +2001,35 @@ impl<'a> Ctx<'a> {
                     piece: Some(out.len()),
                 });
             }
+            NodeData::Element(_) if s.footnote && s.display != Display::None => {
+                if self.measuring || self.atomic_depth >= MAX_ATOMIC_DEPTH {
+                    return;
+                }
+                let note = self.note_box(id);
+                self.notes.push(note);
+                let atomic = Atomic {
+                    items: vec![Item::Note {
+                        y: 0.0,
+                        note: self.notes.len() - 1,
+                    }],
+                    w: 0.0,
+                    h: 0.0,
+                    baseline: 0.0,
+                };
+                out.push(Piece {
+                    node: id,
+                    text: String::new(),
+                    font: 0,
+                    bg: None,
+                    brk: false,
+                    image: None,
+                    link: None,
+                    edge: None,
+                    rise: 0.0,
+                    leader: false,
+                    atomic: Some(Box::new(atomic)),
+                });
+            }
             // ponytail: past MAX_ATOMIC_DEPTH nested inline blocks the inner ones flow as inline
             NodeData::Element(el)
                 if s.display == Display::InlineBlock
@@ -2039,13 +2225,32 @@ impl<'a> Ctx<'a> {
                     })
             })
             .collect();
+        // Heights of the footnotes called from each line.
+        let notes: Vec<f32> = lines
+            .iter()
+            .map(|line| {
+                line.atoms
+                    .iter()
+                    .filter_map(|a| pieces.get(a.piece)?.atomic.as_ref())
+                    .flat_map(|a| &a.items)
+                    .filter_map(|i| match i {
+                        Item::Note { note, .. } => self.notes.get(*note).map(|n| n.1),
+                        _ => None,
+                    })
+                    .sum()
+            })
+            .collect();
         let tops = place_lines(
             flow,
             start,
             &heights,
+            &notes,
             cs.orphans as usize,
             cs.widows as usize,
         );
+        for (top, h) in tops.iter().zip(&notes) {
+            flow.keep(*top, *h);
+        }
         // Pushing the first line to the next page moves the enclosing boxes' tops with it.
         if let Some(&first) = tops.first()
             && first != start
@@ -2871,18 +3076,22 @@ fn place_lines(
     flow: &Flow,
     start: f32,
     heights: &[(f32, f32)],
+    notes: &[f32],
     orphans: usize,
     widows: usize,
 ) -> Vec<f32> {
     let n = heights.len();
     let h = |i: usize| heights.get(i).map_or(0.0, |(a, b)| a + b);
+    let note = |i: usize| notes.get(i).copied().unwrap_or(0.0);
     let mut tops = vec![start; n];
     // First line of the paragraph on the current page.
     let mut seg = 0;
     let mut y = start;
     let mut i = 0;
     while i < n {
-        let crossing = flow.crosses(y, h(i));
+        // Footnotes of this paragraph's lines on this page, this line's included.
+        let called: f32 = (seg..=i).map(note).sum();
+        let crossing = flow.crosses(y, h(i) + flow.note_room(y, called));
         // Lines that end exactly at the bottom of a page break there too,
         // without crossing anything.
         let flush = flow.paged() && i > seg && y > tops[seg] + EPS && flow.at_page_top(y);
@@ -4448,6 +4657,42 @@ mod tests {
         assert_eq!((img[1].2, img[1].3), (120.0, 60.0));
         assert_eq!(img[1].0, 15.0);
         assert_eq!(l.images.len(), 1, "loaded once");
+    }
+
+    #[test]
+    fn footnotes() {
+        let para = (0..12)
+            .map(|i| format!("<p>line {i}<span style='float: footnote'>note {i}<span style='float: footnote'>inner</span></span></p>"))
+            .collect::<String>();
+        let l = paged(&format!("{BODY}{para}"), 300.0, 100.0);
+        let t = texts(&l);
+        for i in 0..12 {
+            let at = |s: &str| t.iter().find(|t| t.2 == s).map(|t| t.1);
+            let (Some(line), Some(note)) = (at(&format!("line {i}")), at(&format!("note {i}")))
+            else {
+                panic!("{i}: {t:?}");
+            };
+            // The note is on the page of its call, below every line of that page.
+            assert_eq!((line / 100.0).floor(), (note / 100.0).floor(), "{i}: {t:?}");
+            let page = (line / 100.0).floor();
+            let last_line = t
+                .iter()
+                .filter(|t| t.2.starts_with("line") && (t.1 / 100.0).floor() == page)
+                .map(|t| t.1)
+                .fold(0.0, f32::max);
+            assert!(note > last_line + 12.0, "{i}: {t:?}");
+        }
+        // Calls and markers are numbered in order; a nested note stays in its text.
+        assert!(
+            t.iter().any(|t| t.2 == "12") && t.iter().any(|t| t.2 == "12. "),
+            "{t:?}"
+        );
+        assert!(!t.iter().any(|t| t.2 == "13"));
+        assert_eq!(
+            t.iter().filter(|t| t.2.contains("inner")).count(),
+            12,
+            "{t:?}"
+        );
     }
 
     #[test]

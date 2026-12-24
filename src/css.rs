@@ -505,6 +505,8 @@ pub enum Decl {
     /// One part of `column-rule`, as for `outline`.
     ColumnRule(OutlinePart),
     ZIndex(Option<i32>),
+    /// `float: footnote`.
+    Footnote(bool),
     /// `text-decoration-line`: underline, line-through, overline.
     DecorationLine([bool; 3]),
     DecorationStyle(DecorationStyle),
@@ -1568,6 +1570,7 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             let first = split_ws(value).into_iter().next()?;
             one(Decl::BorderRadius(corner, non_negative(first)?))
         }
+        "float" if value == "footnote" => Some(vec![Decl::Float(Side::None), Decl::Footnote(true)]),
         "float" | "clear" => {
             let side = match value {
                 "none" => Side::None,
@@ -1576,10 +1579,10 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 "both" if name == "clear" => Side::Both,
                 _ => return None,
             };
-            one(if name == "float" {
-                Decl::Float(side)
+            Some(if name == "float" {
+                vec![Decl::Float(side), Decl::Footnote(false)]
             } else {
-                Decl::Clear(side)
+                vec![Decl::Clear(side)]
             })
         }
         "width" => one(Decl::Width(non_negative(value)?)),

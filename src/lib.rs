@@ -1015,7 +1015,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     }
                 }
                 Item::Heading { y, level, text } => doc.bookmark(*level, text, index, *y),
-                Item::Anchor { .. } | Item::Mark { .. } => {}
+                Item::Anchor { .. } | Item::Mark { .. } | Item::Note { .. } => {}
                 Item::Text {
                     x,
                     y,

@@ -80,6 +80,8 @@ pub struct Style {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub z_index: Option<i32>,
+    /// `float: footnote`: moved to the bottom of the page its call is on.
+    pub footnote: bool,
     /// `column-count` and `column-width` in points.
     pub columns: (Option<u32>, Option<f32>),
     /// `column-rule` width, style and color.
@@ -201,6 +203,7 @@ impl Style {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             z_index: None,
+            footnote: false,
             columns: (None, None),
             column_rule: (2.25, BorderStyle::None, None),
             word_break: None,
@@ -267,6 +270,7 @@ impl Style {
             counters: None,
             string_set: None,
             z_index: None,
+            footnote: false,
             columns: (None, None),
             column_rule: (2.25, BorderStyle::None, None),
             ..parent.clone()
@@ -287,6 +291,7 @@ pub struct Styled {
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
 pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
+    footnotes(dom, &mut styled.styles);
     let (letters, pseudos): (Vec<_>, Vec<_>) = std::mem::take(&mut styled.pseudos)
         .into_iter()
         .partition(|p| p.1 == PseudoElement::FirstLetter);
@@ -343,6 +348,71 @@ pub struct Targets {
     pub pages: HashMap<String, i64>,
     /// Set when some `content` asked for a target's page.
     pub used: std::cell::Cell<bool>,
+}
+
+/// Numbers `float: footnote` elements in document order: a superscript call
+/// goes in their place and a `1. ` marker before their text (CSS GCPM 3 §2).
+/// ponytail: `::footnote-call` and `::footnote-marker` take no styles
+fn footnotes(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let mut notes = Vec::new();
+    for id in 0..dom.nodes.len() {
+        if dom.element(id).is_none() || !styles.get(id).is_some_and(|s| s.footnote) {
+            continue;
+        }
+        // A footnote inside another stays in its text.
+        let nested = std::iter::successors(dom.nodes.get(id).and_then(|n| n.parent), |&p| {
+            dom.nodes.get(p)?.parent
+        })
+        .take(10_000)
+        .any(|p| styles.get(p).is_some_and(|s| s.footnote));
+        if nested {
+            if let Some(s) = styles.get_mut(id) {
+                s.footnote = false;
+            }
+        } else {
+            notes.push(id);
+        }
+    }
+    for (n, id) in notes.into_iter().enumerate() {
+        let Some(parent) = dom.nodes.get(id).and_then(|n| n.parent) else {
+            continue;
+        };
+        let (Some(outer), Some(own)) = (styles.get(parent).cloned(), styles.get(id).cloned())
+        else {
+            continue;
+        };
+        let number = (n + 1).to_string();
+        let call = Style {
+            display: Display::Inline,
+            vertical_align: VerticalAlign::Super,
+            font_size: outer.font_size * 0.7,
+            ..outer
+        };
+        let el = push_node(dom, styles, el_data("::footnote-call"), parent, &call);
+        push_node(dom, styles, NodeData::Text(number.clone()), el, &call);
+        if let Some(p) = dom.nodes.get_mut(parent) {
+            p.children.pop();
+            let at = p.children.iter().position(|&c| c == id).unwrap_or(0);
+            p.children.insert(at, el);
+        }
+        let marker = Style {
+            display: Display::Inline,
+            footnote: false,
+            ..own
+        };
+        let el = push_node(dom, styles, el_data("::footnote-marker"), id, &marker);
+        push_node(
+            dom,
+            styles,
+            NodeData::Text(format!("{number}. ")),
+            el,
+            &marker,
+        );
+        if let Some(p) = dom.nodes.get_mut(id) {
+            p.children.pop();
+            p.children.insert(0, el);
+        }
+    }
 }
 
 /// Wraps the first letter of block `id`, with the punctuation before it, in a
@@ -1383,6 +1453,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),
         Decl::WordSpacing(l) => s.word_spacing = abs(*l, em, rem),
         Decl::ZIndex(z) => s.z_index = *z,
+        Decl::Footnote(f) => s.footnote = *f,
         Decl::ColumnCount(n) => s.columns.0 = *n,
         Decl::ColumnWidth(w) => s.columns.1 = w.map(|w| abs(w, em, rem)),
         Decl::ColumnRule(part) => match *part {
