@@ -379,6 +379,10 @@ the line and the page. `srcset` and the `<source>`s of a `<picture>` are tried b
 densest first, skipping `<source>`s whose `media` is not print or whose `type` is not PNG or
 JPEG; a `2x` image shows at half its pixel size. `sizes` is ignored.
 
+**Attachments.** `<link rel="attachment" href="data.csv" title="Raw data">` embeds the file,
+loaded through `resources` or from a `data:` URI, as WeasyPrint does; viewers list it in their
+attachments pane.
+
 **SVG.** Inline `<svg>` and SVG files in `<img>` and `background-image` become vector
 drawings: `rect`, `circle`, `ellipse`, `line`, `polyline`, `polygon` and `path` (arcs
 included), `g` and `transform`, `viewBox` with `preserveAspectRatio`, `fill`, `stroke` and their

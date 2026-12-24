@@ -327,6 +327,55 @@ struct Paged {
     /// PDF document information from `<title>` and `<meta>`, and `<html lang>`.
     info: Vec<(&'static str, String)>,
     lang: Option<String>,
+    attachments: Vec<pdf::Attachment>,
+}
+
+/// Most bytes of attached files.
+const MAX_ATTACHED: usize = 256 << 20;
+
+/// Files named by `<link rel=attachment href>`, loaded through `resolve`,
+/// as WeasyPrint does: name from the path, description from `title`.
+fn attachments(dom: &html::Dom, resolve: layout::Resolve) -> Vec<pdf::Attachment> {
+    let mut out: Vec<pdf::Attachment> = Vec::new();
+    let mut total = 0usize;
+    for id in 0..dom.nodes.len() {
+        let Some(el) = dom.element(id).filter(|e| e.tag == "link") else {
+            continue;
+        };
+        let rel = el.attr("rel").unwrap_or_default().to_ascii_lowercase();
+        if !rel.split_whitespace().any(|r| r == "attachment") {
+            continue;
+        }
+        let Some(href) = el.attr("href").map(str::trim).filter(|h| !h.is_empty()) else {
+            continue;
+        };
+        let Some(data) = image::data_uri(href).or_else(|| resolve(href)) else {
+            continue;
+        };
+        total = total.saturating_add(data.len());
+        if total > MAX_ATTACHED {
+            break;
+        }
+        let base = if href.starts_with("data:") {
+            "attachment".to_owned()
+        } else {
+            href.rsplit(['/', '\\']).next().unwrap_or(href).to_owned()
+        };
+        // Names in the PDF name tree are unique.
+        let mut name = base.clone();
+        let mut n = 1;
+        while out.iter().any(|a| a.name == name) {
+            n += 1;
+            name = format!("{n}-{base}");
+        }
+        let description = el.attr("title").map(str::to_owned);
+        out.push(pdf::Attachment {
+            name,
+            description,
+            data,
+        });
+    }
+    out
 }
 
 /// `<title>` and `<meta name>` contents as PDF document information.
@@ -524,6 +573,7 @@ fn paginate_with(
         rules,
         info: doc_info(&dom),
         lang,
+        attachments: attachments(&dom, resolve),
     })
 }
 
@@ -891,6 +941,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         rules,
         info,
         lang,
+        attachments,
     } = paginate_in(html, opts, fonts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
@@ -905,6 +956,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     let mut doc = pdf::Document::new(fonts);
     doc.info = info;
     doc.lang = lang;
+    doc.attachments = attachments;
     for img in images {
         doc.add_image(img);
     }
@@ -1378,6 +1430,32 @@ mod tests {
         assert!(text.contains(" 0 R /Info "));
         let bare = render("<p>x", &opts).unwrap();
         assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
+    }
+
+    #[test]
+    fn attached_files() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        opts.resources = Some(Box::new(|src: &str| {
+            (src == "dir/data.csv").then(|| b"a,b\n1,2\n".to_vec())
+        }));
+        let html = "<link rel=attachment href=dir/data.csv title='Raw data'>\
+                    <link rel='Attachment' href=dir/data.csv><link rel=attachment href=missing.txt>\
+                    <link rel=attachment href='data:text/plain;base64,aGk='><p>x";
+        let pdf = render(html, &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/EmbeddedFiles"), "{text}");
+        assert_eq!(text.matches("/Type /Filespec").count(), 3);
+        assert_eq!(text.matches("/Type /EmbeddedFile ").count(), 3);
+        assert!(text.contains(&format!("/Desc {}", pdf::text_string_for_test("Raw data"))));
+        // The second copy of a name is renamed.
+        assert!(text.contains(&pdf::text_string_for_test("2-data.csv")));
+        assert!(
+            !render("<p>x", &opts)
+                .unwrap()
+                .windows(13)
+                .any(|w| w == b"EmbeddedFiles")
+        );
     }
 
     #[test]

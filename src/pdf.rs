@@ -30,7 +30,16 @@ pub struct Document<'f> {
     pub info: Vec<(&'static str, String)>,
     /// Natural language of the text, as in `<html lang>`.
     pub lang: Option<String>,
+    /// Files embedded in the document (§7.11.4).
+    pub attachments: Vec<Attachment>,
     kerns: KernCache,
+}
+
+/// A file embedded in the PDF.
+pub struct Attachment {
+    pub name: String,
+    pub description: Option<String>,
+    pub data: Vec<u8>,
 }
 
 /// Where a link goes.
@@ -114,6 +123,7 @@ impl<'f> Document<'f> {
             shadings: Vec::new(),
             info: Vec::new(),
             lang: None,
+            attachments: Vec::new(),
             kerns: KernCache::new(),
         }
     }
@@ -446,6 +456,8 @@ impl<'f> Document<'f> {
         let page_id = |i: usize| page_base + 2 * i;
         let link_base = page_id(self.pages.len());
         let outline_root = link_base + self.pages.iter().map(|p| p.links.len()).sum::<usize>();
+        // After the outline entries: patterns, the info dictionary, then two per attachment.
+        let attach_base = outline_root + 1 + self.outline.len() + self.patterns.len() + 1;
         // `[page /XYZ left top zoom]`; null keeps the viewer's current value.
         let dest = |page: usize, y: f32| {
             self.pages.get(page).map(|p| {
@@ -469,6 +481,30 @@ impl<'f> Document<'f> {
         }
         if self.info.iter().any(|(k, _)| *k == "Title") {
             catalog.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+        }
+        // Attachments: a file specification and its stream each.
+        if !self.attachments.is_empty() {
+            let mut order: Vec<usize> = (0..self.attachments.len()).collect();
+            // Name tree keys sort by bytes.
+            order.sort_by(|&a, &b| {
+                let key = |i: usize| self.attachments.get(i).map(|a| utf16(&a.name));
+                key(a).cmp(&key(b))
+            });
+            let names: String = order
+                .iter()
+                .filter_map(|&i| {
+                    let a = self.attachments.get(i)?;
+                    Some(format!(
+                        "{} {} 0 R ",
+                        text_string(&a.name),
+                        attach_base + 2 * i
+                    ))
+                })
+                .collect();
+            let _ = write!(
+                catalog,
+                " /Names << /EmbeddedFiles << /Names [{names}] >> >>"
+            );
         }
         catalog.push_str(" >>");
         w.obj(1, &catalog);
@@ -622,6 +658,24 @@ impl<'f> Document<'f> {
             w.obj(id, &dict);
             id
         });
+        for (i, a) in self.attachments.iter().enumerate() {
+            let id = attach_base + 2 * i;
+            let name = text_string(&a.name);
+            let desc = a
+                .description
+                .as_deref()
+                .map(|d| format!(" /Desc {}", text_string(d)))
+                .unwrap_or_default();
+            w.obj(
+                id,
+                &format!("<< /Type /Filespec /F {name} /UF {name}{desc} /EF << /F {} 0 R /UF {} 0 R >> >>", id + 1, id + 1),
+            );
+            w.stream(
+                id + 1,
+                &format!("/Type /EmbeddedFile /Params << /Size {} >>", a.data.len()),
+                &a.data,
+            );
+        }
         w.finish(info)
     }
 }
@@ -791,6 +845,16 @@ fn rounded_path(
     out.push_str(&format!("{} l ", p(x, y + tly)));
     out.push_str(&corner((x, y + tly), (x + tlx, y), (x, y)));
     out.push_str("h ");
+}
+
+/// UTF-16 code units of `s`, the order of name tree keys written by [`text_string`].
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+#[cfg(test)]
+pub fn text_string_for_test(s: &str) -> String {
+    text_string(s)
 }
 
 fn text_string(s: &str) -> String {
