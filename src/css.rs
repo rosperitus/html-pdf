@@ -486,6 +486,7 @@ pub enum Decl {
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
     WordSpacing(Length),
+    ZIndex(Option<i32>),
     /// `text-decoration-line`: underline, line-through, overline.
     DecorationLine([bool; 3]),
     DecorationStyle(DecorationStyle),
@@ -1723,6 +1724,10 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             "lowercase" => TextTransform::Lowercase,
             "capitalize" => TextTransform::Capitalize,
             _ => return None,
+        })),
+        "z-index" => one(Decl::ZIndex(match value {
+            "auto" => None,
+            v => Some(v.parse().ok()?),
         })),
         "word-spacing" => one(Decl::WordSpacing(match value {
             "normal" => Length::Pt(0.0),

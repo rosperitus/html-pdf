@@ -79,6 +79,7 @@ pub struct Style {
     /// Points added after each character.
     pub letter_spacing: f32,
     pub word_spacing: f32,
+    pub z_index: Option<i32>,
     /// From `overflow-wrap` and `word-break`: `Some(true)` for `break-all`.
     pub word_break: Option<bool>,
     pub decoration: Decoration,
@@ -195,6 +196,7 @@ impl Style {
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            z_index: None,
             word_break: None,
             decoration: Decoration::default(),
             text_shadow: None,
@@ -258,6 +260,7 @@ impl Style {
             content: None,
             counters: None,
             string_set: None,
+            z_index: None,
             ..parent.clone()
         }
     }
@@ -1259,6 +1262,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::TextTransform(t) => s.text_transform = *t,
         Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),
         Decl::WordSpacing(l) => s.word_spacing = abs(*l, em, rem),
+        Decl::ZIndex(z) => s.z_index = *z,
         Decl::WordBreak(b) => s.word_break = *b,
         Decl::Decoration(d) => s.decoration = *d,
         Decl::DecorationLine([u, l, o]) => {

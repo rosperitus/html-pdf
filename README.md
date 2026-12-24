@@ -279,8 +279,9 @@ without moving anything else. `position: absolute` takes a box out of the flow a
 with `top`, `right`, `bottom`, `left` (and `inset`) in the padding box of the nearest positioned
 block, or on the first page; without offsets it stays where it would have been. `position:
 fixed` repeats the box on every page, placed in the page area: watermarks, stamps, running
-footers made of HTML. Positioned boxes paint over everything else, in document order;
-`z-index` is ignored, and `top` with `bottom` does not stretch an auto height. An inline
+footers made of HTML. Absolutely positioned boxes paint over everything else in `z-index` order,
+then document order; a negative `z-index` puts a box under the page content. Relative boxes
+ignore `z-index`, and `top` with `bottom` does not stretch an auto height. An inline
 element with `position: relative` is not a containing block: offsets inside it count from the
 nearest positioned block.
 

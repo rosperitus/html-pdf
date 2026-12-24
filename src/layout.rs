@@ -307,21 +307,36 @@ pub fn layout_from(
 
 /// `items` in painting order: floats over the backgrounds of the blocks
 /// they overlap, and positioned boxes over everything.
-fn paint_order(items: Vec<Item>, floats: &[FloatBox], positioned: &[(usize, usize)]) -> Vec<Item> {
+fn paint_order(
+    items: Vec<Item>,
+    floats: &[FloatBox],
+    positioned: &[(usize, usize, Option<i32>)],
+) -> Vec<Item> {
     if floats.is_empty() && positioned.is_empty() {
         return items;
     }
-    let mut layer = vec![0u8; items.len()];
-    let floats = floats.iter().map(|f| (f.items, 1));
-    let positioned = positioned.iter().map(|&r| (r, 2));
-    for ((a, b), l) in floats.chain(positioned) {
+    // Layer, then z-index within it: in-flow 0, floats 1, positioned 2;
+    // a negative z-index goes under the in-flow content.
+    let mut layer = vec![(0u8, 0i32); items.len()];
+    for f in floats {
+        if let Some(slice) = layer.get_mut(f.items.0..f.items.1) {
+            slice.iter_mut().for_each(|v| *v = (*v).max((1, 0)));
+        }
+    }
+    // Inner boxes come first in the list: outer ones set their range, then
+    // inner ones with a z-index of their own override it.
+    for &(a, b, z) in positioned.iter().rev() {
         if let Some(slice) = layer.get_mut(a..b) {
             for v in slice {
-                *v = (*v).max(l);
+                *v = match z {
+                    Some(z) => (if z < 0 { 0 } else { 2 }, z),
+                    None if v.0 == 2 || v.1 < 0 => *v,
+                    None => (2, 0),
+                };
             }
         }
     }
-    let mut items: Vec<(u8, Item)> = layer.into_iter().zip(items).collect();
+    let mut items: Vec<((u8, i32), Item)> = layer.into_iter().zip(items).collect();
     items.sort_by_key(|(l, _)| *l);
     items.into_iter().map(|(_, item)| item).collect()
 }
@@ -488,8 +503,8 @@ struct Ctx<'a> {
     floats: Vec<FloatBox>,
     /// Absolutely positioned boxes waiting for their containing block.
     pending: Vec<Pending>,
-    /// Item ranges of positioned boxes, painted last.
-    positioned: Vec<(usize, usize)>,
+    /// Item ranges of positioned boxes, painted last, with their `z-index`.
+    positioned: Vec<(usize, usize, Option<i32>)>,
     /// Where the inline content being collected starts: the static
     /// position of absolute boxes inside it.
     static_pos: (f32, f32),
@@ -638,7 +653,7 @@ impl<'a> Ctx<'a> {
 
     /// Lays out the absolutely positioned box `p` in the padding box
     /// `(x, y, w, h)` of its containing block; fixed boxes go to `fixed`.
-    // ponytail: top and bottom together do not stretch an auto height; z-index is ignored
+    // ponytail: top and bottom together do not stretch an auto height; z-index orders only absolute boxes
     fn absolute(&mut self, p: Pending, cb: (f32, f32, f32, f32)) {
         let s = self.style(p.id);
         let fixed = s.position == Position::Fixed;
@@ -692,7 +707,13 @@ impl<'a> Ctx<'a> {
         };
         let start = self.items.len();
         let outer = self.flex_item.take();
-        self.block(p.id, x, mw, &mut sub);
+        // A percentage width resolves against the containing block.
+        let bw = if matches!(s.width, Size::Percent(_)) {
+            cw
+        } else {
+            mw
+        };
+        self.block(p.id, x, bw, &mut sub);
         self.flex_item = outer;
         if let (None, Some(b)) = (t, b) {
             let bottom = sub.y + sub.collapsed().max(0.0);
@@ -710,7 +731,7 @@ impl<'a> Ctx<'a> {
             self.positioned.retain(|r| r.0 < start);
             self.floats.retain(|f| f.items.0 < start);
         } else {
-            self.positioned.push((start, self.items.len()));
+            self.positioned.push((start, self.items.len(), s.z_index));
         }
     }
 
@@ -4083,6 +4104,36 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn z_index() {
+        let l = lay(
+            &format!(
+                "{BODY}<div style='background: rgb(1, 0, 0)'>flow</div>\
+                 <div style='position: absolute; top: 0; z-index: 2; background: rgb(2, 0, 0)'>a</div>\
+                 <div style='position: absolute; top: 0; background: rgb(3, 0, 0)'>b\
+                   <div style='position: absolute; z-index: 5; background: rgb(4, 0, 0)'>c</div></div>\
+                 <div style='position: absolute; top: 0; z-index: -1; width: 50%; background: rgb(5, 0, 0)'>d</div>"
+            ),
+            200.0,
+        );
+        let order: Vec<u8> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { color, h, .. } if *h > 1.0 => Some(color.r),
+                _ => None,
+            })
+            .collect();
+        // Negative under the flow, then auto (0), then 2, then 5.
+        assert_eq!(order, [5, 1, 3, 2, 4]);
+        // A percentage width of an absolute box is of its containing block.
+        let d = l.items.iter().find_map(|i| match i {
+            Item::Rect { color, w, .. } if color.r == 5 => Some(*w),
+            _ => None,
+        });
+        assert_eq!(d, Some(100.0));
     }
 
     #[test]
