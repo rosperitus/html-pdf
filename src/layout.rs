@@ -44,6 +44,8 @@ pub enum Item {
         /// Points after each character.
         letter_spacing: f32,
         text: String,
+        /// The DOM node the text belongs to; `None` for decoration such as shadows.
+        node: Option<usize>,
     },
     /// Index into [`Layout::images`]; `y` is the top edge.
     Image {
@@ -56,6 +58,8 @@ pub enum Item {
         radii: Radii,
         /// Opacity, 255 opaque.
         alpha: u8,
+        /// The element drawn: `img`, `svg` or one with `content: url()`.
+        node: Option<usize>,
     },
     /// A rectangle with rounded corners: top-left, top-right, bottom-right,
     /// bottom-left radii. With `ring` (border widths top, right, bottom,
@@ -87,6 +91,8 @@ pub enum Item {
         w: f32,
         h: f32,
         href: String,
+        /// The `<a>` element.
+        node: usize,
     },
     /// Top of an element with an `id`, a target for `#id` links.
     Anchor {
@@ -1622,6 +1628,7 @@ impl<'a> Ctx<'a> {
                 image,
                 radii: corner_radii(s.border_radius, w, h),
                 alpha: 255,
+                node: Some(id),
             });
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
@@ -1928,6 +1935,7 @@ impl<'a> Ctx<'a> {
             word_spacing: s.word_spacing,
             letter_spacing: s.letter_spacing,
             text,
+            node: Some(node),
         });
     }
 
@@ -2396,6 +2404,7 @@ impl<'a> Ctx<'a> {
                         image,
                         radii: corner_radii(self.style(p.node).border_radius, w, h),
                         alpha: 255,
+                        node: Some(p.node),
                     });
                     let opacity = self.style(p.node).opacity;
                     if let Some(item) = self.items.last_mut() {
@@ -2615,7 +2624,7 @@ impl<'a> Ctx<'a> {
                 color,
             });
         }
-        let text_at = |dx: f32, dy: f32, color: Color| Item::Text {
+        let text_at = |dx: f32, dy: f32, color: Color, node: Option<usize>| Item::Text {
             x: x + dx,
             y: baseline + dy,
             font: p.font,
@@ -2624,12 +2633,13 @@ impl<'a> Ctx<'a> {
             word_spacing: word_spacing + s.word_spacing,
             letter_spacing: s.letter_spacing,
             text: text.to_owned(),
+            node,
         };
         // The last shadow is the lowest.
         for &(dx, dy, color) in s.text_shadow.iter().flat_map(|t| t.iter()).rev() {
-            self.items.push(text_at(dx, dy, color));
+            self.items.push(text_at(dx, dy, color, None));
         }
-        self.items.push(text_at(0.0, 0.0, s.color));
+        self.items.push(text_at(0.0, 0.0, s.color, Some(p.node)));
         self.link_item(p, x, baseline - asc * em, width, (asc + desc) * em);
         let d = s.decoration;
         let color = d.color.unwrap_or(s.color);
@@ -2686,17 +2696,17 @@ impl<'a> Ctx<'a> {
     }
 
     fn link_item(&mut self, p: &Piece, x: f32, y: f32, w: f32, h: f32) {
-        let href = p
-            .link
-            .and_then(|a| self.dom.element(a))
-            .and_then(|e| e.attr("href"));
-        if let Some(href) = href {
+        let Some(a) = p.link else {
+            return;
+        };
+        if let Some(href) = self.dom.element(a).and_then(|e| e.attr("href")) {
             self.items.push(Item::Link {
                 x,
                 y,
                 w,
                 h,
                 href: href.to_owned(),
+                node: a,
             });
         }
     }

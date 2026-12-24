@@ -21,6 +21,7 @@ mod pdf;
 mod style;
 mod subset;
 mod svg;
+mod tags;
 mod webp;
 
 pub use error::{Error, Result};
@@ -67,6 +68,10 @@ pub struct Options<'a> {
     /// attachments: XMP metadata, an sRGB output intent, a file identifier.
     /// PDF/A forbids encryption: both together are [`Error::Options`].
     pub pdfa: bool,
+    /// Writes a tagged PDF: headings, paragraphs, lists, tables, figures
+    /// with their `alt` and links in a structure tree, for screen readers
+    /// and reflow; backgrounds, borders and page-margin boxes as artifacts.
+    pub tagged: bool,
 }
 
 /// Passwords and permissions of an encrypted PDF.
@@ -110,6 +115,7 @@ impl<'a> Options<'a> {
             resources: None,
             encryption: None,
             pdfa: false,
+            tagged: false,
         }
     }
 }
@@ -368,6 +374,7 @@ struct Paged {
     info: Vec<(&'static str, String)>,
     lang: Option<String>,
     attachments: Vec<pdf::Attachment>,
+    dom: html::Dom,
 }
 
 /// Most bytes of attached files.
@@ -614,6 +621,7 @@ fn paginate_with(
         info: doc_info(&dom),
         lang,
         attachments: attachments(&dom, resolve),
+        dom,
     })
 }
 
@@ -985,6 +993,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         info,
         lang,
         attachments,
+        dom,
     } = paginate_in(html, opts, fonts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
@@ -1001,6 +1010,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     doc.lang = lang;
     doc.attachments = attachments;
     doc.pdfa = opts.pdfa;
+    doc.tagged = opts.tagged;
     if let Some(e) = &opts.encryption {
         doc.encrypt(&e.user_password, &e.owner_password, e.permissions());
     }
@@ -1067,9 +1077,22 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                 char_spacing: 0.0,
                 text: &text,
             };
+            doc.mark(None);
             doc.text(x, baseline, &run);
         }
         for item in &page.items {
+            // Tagged: content belongs to its element; the rest is an artifact.
+            match item {
+                Item::Text { node, .. } => doc.mark(*node),
+                // An image with an empty `alt` is decoration.
+                Item::Image { node, .. } => doc
+                    .mark(node.filter(|&n| dom.element(n).and_then(|e| e.attr("alt")) != Some(""))),
+                Item::Rect { .. }
+                | Item::Round { .. }
+                | Item::Dashed { .. }
+                | Item::Background { .. } => doc.mark(None),
+                _ => {}
+            }
             match item {
                 Item::Rect { x, y, w, h, color } => doc.rect(*x, *y, *w, *h, *color),
                 Item::Round {
@@ -1098,6 +1121,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     image,
                     radii,
                     alpha,
+                    ..
                 } => doc.image(*x, *y, *w, *h, *image, *radii, *alpha),
                 Item::Clip { x, y, w, h, radii } => doc.clip(*x, *y, *w, *h, *radii),
                 Item::Background {
@@ -1110,9 +1134,16 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     alpha,
                 } => doc.background((*x, *y, *w, *h), *radii, fill, *alpha),
                 Item::Unclip => doc.unclip(),
-                Item::Link { x, y, w, h, href } => {
+                Item::Link {
+                    x,
+                    y,
+                    w,
+                    h,
+                    href,
+                    node,
+                } => {
                     if let Some(target) = link_target(href, &anchors) {
-                        doc.link(*x, *y, *w, *h, target);
+                        doc.link(*x, *y, *w, *h, target, Some(*node));
                     }
                 }
                 Item::Heading { y, level, text } => doc.bookmark(*level, text, index, *y),
@@ -1126,6 +1157,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     word_spacing,
                     letter_spacing,
                     text,
+                    ..
                 } => doc.text(
                     *x,
                     *y,
@@ -1140,6 +1172,9 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                 ),
             }
         }
+    }
+    if opts.tagged {
+        doc.structure = tags::structure(&dom, &styled.styles, &doc.marks(), &doc.link_owners());
     }
     Ok(doc.finish())
 }
@@ -1477,6 +1512,31 @@ mod tests {
         assert!(text.contains(" 0 R /Info "));
         let bare = render("<p>x", &opts).unwrap();
         assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
+    }
+
+    #[test]
+    fn tagged_output() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let html = "<html lang=en><title>T</title><h1>A</h1><p><a href='https://e.com'>b</a>";
+        let plain = String::from_utf8_lossy(&render(html, &opts).unwrap()).into_owned();
+        assert!(!plain.contains("/StructTreeRoot") && !plain.contains("/ObjStm"));
+        opts.tagged = true;
+        let pdf = render(html, &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        for key in [
+            "/MarkInfo << /Marked true >> /StructTreeRoot",
+            "/StructParents 0",
+            "/StructParent 1 /Contents",
+            "/Tabs /S",
+            "/Type /ObjStm",
+            "/Type /XRef",
+            "<pdfuaid:part>1<",
+            "/DisplayDocTitle true",
+        ] {
+            assert!(text.contains(key), "{key}");
+        }
+        assert!(text.ends_with("%%EOF\n"));
     }
 
     #[test]

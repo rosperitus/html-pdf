@@ -37,7 +37,40 @@ pub struct Document<'f> {
     /// Writes PDF/A-2b, or PDF/A-3b with attachments: metadata, an sRGB
     /// output intent and the file identifier.
     pub pdfa: bool,
+    /// Writes a tagged PDF: content in marked sequences, [`Document::structure`].
+    pub tagged: bool,
+    /// The structure tree of a tagged document.
+    pub structure: Vec<StructElem>,
     kerns: KernCache,
+}
+
+/// Closes the open marked-content sequence.
+fn close_mark(page: &mut Page) {
+    if page.open.take().is_some() {
+        page.content.push_str("EMC\n");
+    }
+}
+
+/// An element of the logical structure (ISO 32000-1 §14.7).
+pub struct StructElem {
+    /// Standard structure type, such as `P` or `H1`.
+    pub kind: &'static str,
+    /// Index of the parent element; `None` under the structure tree root.
+    pub parent: Option<usize>,
+    pub kids: Vec<Kid>,
+    /// Alternate description, for figures.
+    pub alt: Option<String>,
+    pub lang: Option<String>,
+    /// Table attributes of a cell, `/O /Table` entries such as `/ColSpan 2`.
+    pub table: Option<String>,
+}
+
+pub enum Kid {
+    Elem(usize),
+    /// Marked content: page index and MCID.
+    Content(usize, usize),
+    /// A link annotation, by its index in [`Document::link_owners`].
+    Link(usize),
 }
 
 /// A file embedded in the PDF.
@@ -76,8 +109,13 @@ struct Page {
     fill: Option<Color>,
     /// Current fill and stroke alpha.
     alpha: u8,
-    /// Link rectangles in PDF space: x0, y0, x1, y1.
-    links: Vec<([f32; 4], Target)>,
+    /// Link rectangles in PDF space: x0, y0, x1, y1, with the structure
+    /// owner of each.
+    links: Vec<([f32; 4], Target, Option<usize>)>,
+    /// Owner of each marked-content sequence, indexed by MCID.
+    marks: Vec<usize>,
+    /// The open marked-content sequence: `Some(None)` an artifact.
+    open: Option<Option<usize>>,
     /// Fill and alpha saved by each open clip's `q`, restored by its `Q`.
     saved: Vec<(Option<Color>, u8)>,
 }
@@ -131,6 +169,8 @@ impl<'f> Document<'f> {
             attachments: Vec::new(),
             encryption: None,
             pdfa: false,
+            tagged: false,
+            structure: Vec::new(),
             kerns: KernCache::new(),
         }
     }
@@ -145,7 +185,46 @@ impl<'f> Document<'f> {
             alpha: 255,
             links: Vec::new(),
             saved: Vec::new(),
+            marks: Vec::new(),
+            open: None,
         });
+    }
+
+    /// In a tagged document, puts what is drawn next into marked content
+    /// owned by `owner`, an opaque id that [`Kid::Content`] refers back to
+    /// through [`Document::marks`]; `None` marks it as an artifact.
+    pub fn mark(&mut self, owner: Option<usize>) {
+        if !self.tagged {
+            return;
+        }
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        if page.open == Some(owner) {
+            return;
+        }
+        close_mark(page);
+        match owner {
+            Some(o) => {
+                let _ = writeln!(page.content, "/Span << /MCID {} >> BDC", page.marks.len());
+                page.marks.push(o);
+            }
+            None => page.content.push_str("/Artifact BMC\n"),
+        }
+        page.open = Some(owner);
+    }
+
+    /// Owners of each page's marked-content sequences, by MCID.
+    pub fn marks(&self) -> Vec<&[usize]> {
+        self.pages.iter().map(|p| p.marks.as_slice()).collect()
+    }
+
+    /// Owners of the links, in page order.
+    pub fn link_owners(&self) -> Vec<Option<usize>> {
+        self.pages
+            .iter()
+            .flat_map(|p| p.links.iter().map(|l| l.2))
+            .collect()
     }
 
     /// Clips what follows, until [`Document::unclip`], to a rounded rectangle.
@@ -153,6 +232,7 @@ impl<'f> Document<'f> {
         let Some(page) = self.pages.last_mut() else {
             return;
         };
+        close_mark(page);
         page.saved.push((page.fill, page.alpha));
         page.content.push_str("q ");
         let height = page.height;
@@ -166,6 +246,7 @@ impl<'f> Document<'f> {
             return;
         };
         if let Some((fill, alpha)) = page.saved.pop() {
+            close_mark(page);
             page.content.push_str("Q\n");
             (page.fill, page.alpha) = (fill, alpha);
         }
@@ -329,10 +410,13 @@ impl<'f> Document<'f> {
     }
 
     /// Makes the rectangle given by its top-left corner on the last page a link.
-    pub fn link(&mut self, x: f32, y: f32, w: f32, h: f32, target: Target) {
+    /// Adds a link; `owner` places it in the structure as [`Kid::Link`] does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link(&mut self, x: f32, y: f32, w: f32, h: f32, target: Target, owner: Option<usize>) {
         if let Some(page) = self.pages.last_mut() {
             let bottom = page.height - y - h;
-            page.links.push(([x, bottom, x + w, bottom + h], target));
+            page.links
+                .push(([x, bottom, x + w, bottom + h], target, owner));
         }
     }
 
@@ -460,7 +544,10 @@ impl<'f> Document<'f> {
         self.encryption = Some((user.to_owned(), owner.to_owned(), permissions));
     }
 
-    pub fn finish(self) -> Vec<u8> {
+    pub fn finish(mut self) -> Vec<u8> {
+        for page in &mut self.pages {
+            close_mark(page);
+        }
         let mut w = Writer::default();
         // The file identifier: a digest of the content, the same for the same document.
         let id = (self.encryption.is_some() || self.pdfa).then(|| {
@@ -512,11 +599,14 @@ impl<'f> Document<'f> {
         if let Some(lang) = &self.lang {
             let _ = write!(catalog, " /Lang {}", text_string(lang));
         }
-        if self.info.iter().any(|(k, _)| *k == "Title") {
+        if self.tagged || self.info.iter().any(|(k, _)| *k == "Title") {
             catalog.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
         }
         // PDF/A: the metadata stream and the output profile, after the attachments.
         let pdfa_base = attach_base + 2 * self.attachments.len();
+        if self.tagged && !self.pdfa {
+            let _ = write!(catalog, " /Metadata {pdfa_base} 0 R");
+        }
         if self.pdfa {
             let _ = write!(
                 catalog,
@@ -530,6 +620,15 @@ impl<'f> Document<'f> {
                     .collect();
                 let _ = write!(catalog, " /AF [{refs}]");
             }
+        }
+        // The structure tree, after the PDF/A objects: its root, the parent
+        // tree, then the elements.
+        let struct_base = pdfa_base + 2;
+        if self.tagged {
+            let _ = write!(
+                catalog,
+                " /MarkInfo << /Marked true >> /StructTreeRoot {struct_base} 0 R"
+            );
         }
         // Attachments: a file specification and its stream each.
         if !self.attachments.is_empty() {
@@ -644,15 +743,29 @@ impl<'f> Document<'f> {
         for (i, page) in self.pages.iter().enumerate() {
             let id = page_id(i);
             let mut annots = String::new();
-            for ([x0, y0, x1, y1], target) in &page.links {
+            for ([x0, y0, x1, y1], target, _) in &page.links {
                 let action = match target {
                     Target::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
                     Target::Page(p, y) => format!("/Dest {}", dest(*p, *y).unwrap_or_default()),
                 };
+                // Tagged: the link's place in the structure and a description.
+                let tags = if self.tagged {
+                    let what = match target {
+                        Target::Uri(uri) => uri.clone(),
+                        Target::Page(p, _) => format!("Page {}", p + 1),
+                    };
+                    format!(
+                        " /StructParent {} /Contents {}",
+                        self.pages.len() + link_id - link_base,
+                        text_string(&what)
+                    )
+                } else {
+                    String::new()
+                };
                 w.obj(
                     link_id,
                     &format!(
-                        "<< /Type /Annot /Subtype /Link{} /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        "<< /Type /Annot /Subtype /Link{}{tags} /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
                         // PDF/A wants annotations printed.
                         if self.pdfa { " /F 4" } else { "" },
                         num(*x0),
@@ -664,11 +777,17 @@ impl<'f> Document<'f> {
                 let _ = write!(annots, "{link_id} 0 R ");
                 link_id += 1;
             }
-            let annots = if annots.is_empty() {
+            let mut annots = if annots.is_empty() {
                 annots
+            } else if self.tagged {
+                // Tab order follows the structure.
+                format!(" /Annots [{annots}] /Tabs /S")
             } else {
                 format!(" /Annots [{annots}]")
             };
+            if self.tagged {
+                let _ = write!(annots, " /StructParents {i}");
+            }
             w.obj(
                 id,
                 &format!(
@@ -740,10 +859,21 @@ impl<'f> Document<'f> {
                 &a.data,
             );
         }
-        if self.pdfa {
-            let part = if self.attachments.is_empty() { 2 } else { 3 };
-            let xmp = xmp(&self.info, part);
+        if self.tagged {
+            self.write_structure(&mut w, struct_base, &page_id, link_base);
+        }
+        if self.pdfa || self.tagged {
+            let part = if !self.pdfa {
+                None
+            } else if self.attachments.is_empty() {
+                Some(2)
+            } else {
+                Some(3)
+            };
+            let xmp = xmp(&self.info, part, self.tagged);
             w.raw_stream(pdfa_base, "/Type /Metadata /Subtype /XML", xmp.as_bytes());
+        }
+        if self.pdfa {
             w.stream(pdfa_base + 1, "/N 3", &srgb_profile());
         }
         w.finish(info)
@@ -759,8 +889,106 @@ fn srgb_profile_header() {
     assert_eq!(p.get(12..24), Some(&b"mntrRGB XYZ "[..]));
 }
 
-/// XMP metadata mirroring the document information (ISO 19005-2 §6.6.2).
-fn xmp(info: &[(&'static str, String)], part: u8) -> String {
+impl Document<'_> {
+    /// Writes the structure tree root at `base`, the parent tree after it,
+    /// then one object per [`StructElem`].
+    fn write_structure(
+        &self,
+        w: &mut Writer,
+        base: usize,
+        page_id: &dyn Fn(usize) -> usize,
+        link_base: usize,
+    ) {
+        let elem_id = |i: usize| base + 2 + i;
+        // The element holding each MCID of each page, and each link.
+        let mut parents: Vec<Vec<Option<usize>>> = self
+            .pages
+            .iter()
+            .map(|p| vec![None; p.marks.len()])
+            .collect();
+        let mut link_parents: Vec<Option<usize>> = vec![None; self.link_owners().len()];
+        for (e, el) in self.structure.iter().enumerate() {
+            for kid in &el.kids {
+                match *kid {
+                    Kid::Content(p, m) => {
+                        if let Some(slot) = parents.get_mut(p).and_then(|v| v.get_mut(m)) {
+                            *slot = Some(e);
+                        }
+                    }
+                    Kid::Link(l) => {
+                        if let Some(slot) = link_parents.get_mut(l) {
+                            *slot = Some(e);
+                        }
+                    }
+                    Kid::Elem(_) => {}
+                }
+            }
+        }
+        let top: String = (0..self.structure.len())
+            .filter(|&i| self.structure.get(i).is_some_and(|e| e.parent.is_none()))
+            .map(|i| format!("{} 0 R ", elem_id(i)))
+            .collect();
+        let next_key = self.pages.len() + link_parents.len();
+        w.obj(
+            base,
+            &format!("<< /Type /StructTreeRoot /K [{top}] /ParentTree {} 0 R /ParentTreeNextKey {next_key} >>", base + 1),
+        );
+        let reference =
+            |e: Option<usize>| e.map_or("null ".to_owned(), |e| format!("{} 0 R ", elem_id(e)));
+        let mut nums = String::new();
+        for (p, mcids) in parents.iter().enumerate() {
+            let refs: String = mcids.iter().map(|&e| reference(e)).collect();
+            let _ = write!(nums, "{p} [{refs}] ");
+        }
+        for (l, &e) in link_parents.iter().enumerate() {
+            let _ = write!(nums, "{} {}", self.pages.len() + l, reference(e));
+        }
+        w.obj(base + 1, &format!("<< /Nums [{nums}] >>"));
+        for (i, el) in self.structure.iter().enumerate() {
+            let parent = el.parent.map_or(base, elem_id);
+            // Marked content on the element's page is a bare MCID.
+            let page = el.kids.iter().find_map(|k| match *k {
+                Kid::Content(p, _) => Some(p),
+                _ => None,
+            });
+            let kids: String = el
+                .kids
+                .iter()
+                .map(|kid| match *kid {
+                    Kid::Elem(e) => format!("{} 0 R ", elem_id(e)),
+                    Kid::Content(p, m) if Some(p) == page => format!("{m} "),
+                    Kid::Content(p, m) => {
+                        format!("<< /Type /MCR /Pg {} 0 R /MCID {m} >> ", page_id(p))
+                    }
+                    Kid::Link(l) => format!("<< /Type /OBJR /Obj {} 0 R >> ", link_base + l),
+                })
+                .collect();
+            let mut dict = format!("<< /S /{} /P {parent} 0 R /K [{kids}]", el.kind);
+            if let Some(p) = page {
+                let _ = write!(dict, " /Pg {} 0 R", page_id(p));
+            }
+            if let Some(alt) = &el.alt {
+                let _ = write!(dict, " /Alt {}", text_string(alt));
+            }
+            if let Some(lang) = &el.lang {
+                let _ = write!(dict, " /Lang {}", text_string(lang));
+            }
+            // Notes need an identifier (ISO 14289-1 §7.9).
+            if el.kind == "Note" {
+                let _ = write!(dict, " /ID (note{i})");
+            }
+            if let Some(table) = &el.table {
+                let _ = write!(dict, " /A << /O /Table {table} >>");
+            }
+            dict.push_str(" >>");
+            w.pack(elem_id(i), dict);
+        }
+    }
+}
+
+/// XMP metadata mirroring the document information (ISO 19005-2 §6.6.2),
+/// with the PDF/A `part` and, for tagged output, PDF/UA-1 identification.
+fn xmp(info: &[(&'static str, String)], part: Option<u8>, ua: bool) -> String {
     let esc = |s: &str| {
         s.replace('&', "&amp;")
             .replace('<', "&lt;")
@@ -787,14 +1015,38 @@ fn xmp(info: &[(&'static str, String)], part: u8) -> String {
             _ => Ok(()),
         };
     }
+    let mut ids = String::new();
+    if let Some(part) = part {
+        let _ = write!(
+            ids,
+            "<pdfaid:part>{part}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+        );
+    }
+    if ua {
+        ids.push_str("<pdfuaid:part>1</pdfuaid:part>");
+    }
+    // PDF/A accepts only the schemas it knows of, or those described here.
+    let extension = if ua && part.is_some() {
+        "<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+         xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\
+         <pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\
+         <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>\
+         <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>\
+         <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix><pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+         <pdfaProperty:name>part</pdfaProperty:name><pdfaProperty:valueType>Integer</pdfaProperty:valueType>\
+         <pdfaProperty:category>internal</pdfaProperty:category>\
+         <pdfaProperty:description>Part of ISO 14289 followed</pdfaProperty:description>\
+         </rdf:li></rdf:Seq></pdfaSchema:property></rdf:li></rdf:Bag></pdfaExtension:schemas></rdf:Description>"
+    } else {
+        ""
+    };
     format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
          <x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
          <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
          xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
-         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\">\
-         <pdfaid:part>{part}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>\
-         <pdf:Producer>html_pdf</pdf:Producer>{props}</rdf:Description></rdf:RDF></x:xmpmeta>\n\
+         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
+         {ids}<pdf:Producer>html_pdf</pdf:Producer>{props}</rdf:Description>{extension}</rdf:RDF></x:xmpmeta>\n\
          <?xpacket end=\"w\"?>"
     )
 }
@@ -1240,6 +1492,8 @@ struct Writer {
     security: Option<crate::crypt::Security>,
     /// The file identifier, for encryption and PDF/A.
     file_id: Option<[u8; 16]>,
+    /// Objects to compress together in object streams: number and body.
+    packed: Vec<(usize, String)>,
 }
 
 impl Writer {
@@ -1250,6 +1504,15 @@ impl Writer {
         self.offsets[id - 1] = self.out.len();
         self.out
             .extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+    }
+
+    /// An object stored in a compressed object stream (§7.5.7); its strings
+    /// are encrypted with the stream.
+    fn pack(&mut self, id: usize, body: String) {
+        if self.offsets.len() < id {
+            self.offsets.resize(id, 0);
+        }
+        self.packed.push((id, body));
     }
 
     fn obj(&mut self, id: usize, body: &str) {
@@ -1303,14 +1566,19 @@ impl Writer {
     fn finish(mut self, info: Option<usize>) -> Vec<u8> {
         // The encryption dictionary goes last, unencrypted itself.
         let mut info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
-        if let Some(sec) = self.security.take() {
+        if let Some(dict) = self.security.as_ref().map(crate::crypt::Security::dict) {
             let n = self.offsets.len() + 1;
-            self.obj(n, &sec.dict());
+            self.start(n);
+            self.out.extend_from_slice(dict.as_bytes());
+            self.out.extend_from_slice(b"\nendobj\n");
             let _ = write!(info, " /Encrypt {n} 0 R");
         }
         if let Some(id) = self.file_id {
             let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
             let _ = write!(info, " /ID [<{hex}> <{hex}>]");
+        }
+        if !self.packed.is_empty() {
+            return self.finish_packed(&info);
         }
         let xref = self.out.len();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);
@@ -1328,6 +1596,65 @@ impl Writer {
             self.offsets.len() + 1
         );
         self.out.extend_from_slice(table.as_bytes());
+        self.out
+    }
+
+    /// Writes the packed objects in object streams of up to 200, then a
+    /// cross-reference stream in place of the table (§7.5.8).
+    fn finish_packed(mut self, trailer: &str) -> Vec<u8> {
+        let packed = std::mem::take(&mut self.packed);
+        // Object number to (object stream, index in it).
+        let mut inside = vec![None; self.offsets.len() + 1];
+        for chunk in packed.chunks(200) {
+            let stm = self.offsets.len() + 1;
+            let (mut header, mut body) = (String::new(), String::new());
+            for (i, (id, obj)) in chunk.iter().enumerate() {
+                let _ = write!(header, "{id} {} ", body.len());
+                body.push_str(obj);
+                body.push('\n');
+                if let Some(slot) = inside.get_mut(*id) {
+                    *slot = Some((stm, i));
+                }
+            }
+            let first = header.len();
+            self.stream(
+                stm,
+                &format!("/Type /ObjStm /N {} /First {first}", chunk.len()),
+                (header + &body).as_bytes(),
+            );
+        }
+        let xref_id = self.offsets.len() + 1;
+        let size = xref_id + 1;
+        let mut rows = Vec::with_capacity(size * 7);
+        let mut row = |kind: u8, a: usize, b: usize| {
+            rows.push(kind);
+            rows.extend_from_slice(&u32::try_from(a).unwrap_or(u32::MAX).to_be_bytes());
+            rows.extend_from_slice(&u16::try_from(b).unwrap_or(u16::MAX).to_be_bytes());
+        };
+        row(0, 0, 0xffff);
+        let xref = self.out.len();
+        for id in 1..size {
+            match (inside.get(id).copied().flatten(), self.offsets.get(id - 1)) {
+                (Some((stm, i)), _) => row(2, stm, i),
+                (None, Some(&off)) if off != 0 => row(1, off, 0),
+                // The cross-reference stream itself, written next.
+                _ if id == xref_id => row(1, xref, 0),
+                _ => row(0, 0, 0xffff),
+            }
+        }
+        // Not encrypted: cross-reference streams never are.
+        let data = compress_to_vec_zlib(&rows, 6);
+        self.out.extend_from_slice(
+            format!(
+                "{xref_id} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R{trailer} /Length {} /Filter /FlateDecode >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+        );
+        self.out.extend_from_slice(&data);
+        self.out.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
         self.out
     }
 }

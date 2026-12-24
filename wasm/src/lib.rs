@@ -34,6 +34,11 @@ export interface RenderOptions {
    */
   /** Writes PDF/A-2b (PDF/A-3b with attachments) for archiving. Not with `encryption`. */
   pdfa?: boolean;
+  /**
+   * Writes a tagged PDF (PDF/UA-1): headings, lists, tables, figures with their alt text and
+   * links in a structure tree for screen readers. Backgrounds and page-margin boxes are artifacts.
+   */
+  tagged?: boolean;
   encryption?: {
     userPassword?: string;
     ownerPassword?: string;
@@ -124,6 +129,7 @@ pub fn render(html: &str, options: &JsValue) -> Result<Vec<u8>, JsError> {
     }
 
     opts.pdfa = get("pdfa").as_bool().unwrap_or(false);
+    opts.tagged = get("tagged").as_bool().unwrap_or(false);
     let enc = get("encryption");
     if enc.is_object() {
         let field =

@@ -71,6 +71,20 @@ intent and a file identifier. Characters no font has are left as gaps rather tha
 `.notdef` boxes. PDF/A forbids encryption, so `render` returns `Error::Options` when both are
 set. The output passes veraPDF.
 
+### Tagged PDF
+
+`opts.tagged = true` adds the logical structure that screen readers and reflow use, and
+declares PDF/UA-1. Elements map to standard structure types: `h1`–`h6` to `H1`–`H6`, `p`,
+lists to `L`/`LI` with the marker as `Lbl`, tables to `Table`/`TR`/`TH`/`TD` with
+`colspan`, `rowspan` and header scope, `img` and `svg` to `Figure` with their `alt`
+(`aria-label`, or an SVG `<title>`), `a href` to `Link` with its annotation, footnotes to `Note`,
+`lang` attributes to `/Lang`. Backgrounds, borders, text shadows, page-margin boxes and images
+with an empty `alt` are marked as artifacts. The structure goes into compressed object streams.
+
+Conformance also depends on the HTML. veraPDF accepts the output as PDF/UA-1 when the document
+has a `<title>`, `<html lang>`, `alt` text for every image, and headings without skipped
+levels. It combines with `pdfa` (PDF/A-2b and PDF/UA-1 at once) and with `encryption`.
+
 ### Passwords
 
 `opts.encryption` encrypts the PDF with AES-128 (the standard security handler, revision 4,
@@ -129,6 +143,7 @@ const pdf = render(html, {
   margin: 28.35,                    // points; one number or [top, right, bottom, left]
   resources: (src) => images.get(src), // bytes for <img src> or <link href>, or undefined to skip
   pdfa: true,                       // PDF/A-2b (3b with attachments); not with encryption
+  tagged: true,                     // structure tree for screen readers, PDF/UA-1
   encryption: {                     // AES-128 passwords; restrictions apply without the owner password
     userPassword: 'open-me',        // '' opens without a prompt
     ownerPassword: 'admin',
