@@ -175,6 +175,10 @@ Old presentational attributes act as author rules of lowest priority, as in brow
 `cellpadding` and `cellspacing` on tables, `align` on blocks and `<font color>`. That is
 enough for HTML email templates and other old table layouts.
 
+**Inline blocks.** `display: inline-block` lays its content out as a block, shrink-to-fit or
+as wide as its `width`, and places it on the line as one unbreakable box aligned by the
+baseline of its last line, as in browsers: badges, buttons, side-by-side columns.
+
 **Inline boxes.** `padding`, `border`, horizontal `margin`, `background` and `border-radius`
 on inline elements, for badges, `<kbd>` keys and highlighted code. Like in browsers, vertical
 padding and borders paint above and below the text without moving lines apart. A box broken

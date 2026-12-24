@@ -84,6 +84,12 @@ fn survives_hostile_input() {
                 <i style='grid-column: 99999 / -99999'>a</i><i style='grid-column: span 4000000000'>b</i>\
                 <i style='grid-column: -1 / 1'>c</i></div>";
     // Selectors that backtrack exponentially without match restarts.
+    let inline_blocks = format!(
+        "{}x{}",
+        "<span style='display: inline-block; padding: 1pt; border: 1pt solid; width: 99%'>"
+            .repeat(250),
+        "<i style='display: inline-block; width: 1pt; float: left'>a b</i> ".repeat(500)
+    );
     let siblings = format!(
         "<style>q ~ p ~ p ~ p ~ p ~ p {{ color: red }}</style>{}",
         "<p>x</p>".repeat(3000)
@@ -97,6 +103,7 @@ fn survives_hostile_input() {
         nested_avoid.as_str(),
         keep_chain.as_str(),
         siblings.as_str(),
+        inline_blocks.as_str(),
         deep_flex.as_str(),
         many_items.as_str(),
         deep_absolute.as_str(),

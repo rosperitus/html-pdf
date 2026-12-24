@@ -552,6 +552,17 @@ struct Piece {
     rise: f32,
     /// `text` is a `leader()` pattern, repeated over the line's free room.
     leader: bool,
+    /// An `inline-block` laid out on its own.
+    atomic: Option<Box<Atomic>>,
+}
+
+/// An `inline-block`: its items from its top-left corner, width, height
+/// and baseline below its top.
+struct Atomic {
+    items: Vec<Item>,
+    w: f32,
+    h: f32,
+    baseline: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -789,18 +800,18 @@ impl<'a> Ctx<'a> {
 
     /// Places the float `id` in the content box at `x`, `w` wide: as high as
     /// the content so far allows, beside earlier floats if it fits there.
-    fn float_box(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+    /// Shrink-to-fit margin-box width of `id` in a containing block `w`
+    /// wide, or its specified width.
+    fn shrink_width(&mut self, id: usize, w: f32) -> f32 {
         let s = self.style(id);
-        let left = s.float == Side::Left;
         let fixed = |v: Size| match v {
             Size::Pt(p) => p,
             Size::Percent(p) => p * w / 100.0,
             Size::Auto => 0.0,
         };
         let margins = fixed(s.margin[1]) + fixed(s.margin[3]);
-        // Shrink to fit, as wide as a specified width.
-        let mw = match s.width {
-            Size::Percent(p) => {
+        match s.width {
+            Size::Percent(p) if w.is_finite() => {
                 let [_, br, _, bl] = s.border_width;
                 let edges = if s.border_box {
                     0.0
@@ -812,7 +823,54 @@ impl<'a> Ctx<'a> {
             _ => self.block_widths(id).1,
         }
         .min(w)
-        .max(0.0);
+        .max(0.0)
+    }
+
+    /// Lays out `inline-block` `id` on its own, at the origin, for a line
+    /// `avail` wide: its items, width, height and baseline.
+    fn atomic_box(&mut self, id: usize, avail: f32) -> Atomic {
+        let w = self.shrink_width(id, avail);
+        if self.measuring {
+            return Atomic {
+                items: Vec::new(),
+                w,
+                h: 0.0,
+                baseline: 0.0,
+            };
+        }
+        let mut sub = Flow {
+            page_h: f32::INFINITY,
+            ..Flow::default()
+        };
+        let (start, floats, positioned) =
+            (self.items.len(), self.floats.len(), self.positioned.len());
+        let (static_pos, link, outer) = (self.static_pos, self.link, self.flex_item.take());
+        let cw = if matches!(self.style(id).width, Size::Percent(_)) && avail.is_finite() {
+            avail
+        } else {
+            w
+        };
+        self.block(id, 0.0, cw, &mut sub);
+        (self.static_pos, self.link, self.flex_item) = (static_pos, link, outer);
+        // Its floats and positioned boxes paint with it, in place.
+        self.floats.truncate(floats);
+        self.positioned.truncate(positioned);
+        let h = (sub.y + sub.collapsed()).max(0.0);
+        // The baseline of its last line, else its bottom margin edge.
+        let baseline = sub.line_tops.last().map_or(h, |l| l.1);
+        let items = self.items.split_off(start.min(self.items.len()));
+        Atomic {
+            items,
+            w,
+            h,
+            baseline,
+        }
+    }
+
+    fn float_box(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+        let s = self.style(id);
+        let left = s.float == Side::Left;
+        let mw = self.shrink_width(id, w);
         let mut y = (flow.y + flow.collapsed()).max(self.clear_y(s.clear));
         if let Some(f) = self.floats.last() {
             y = y.max(f.top);
@@ -851,7 +909,13 @@ impl<'a> Ctx<'a> {
         };
         let start = self.items.len();
         let outer = self.flex_item.take();
-        self.block(id, fx, mw, &mut sub);
+        // A percentage width resolves against the real containing block.
+        let cw = if matches!(s.width, Size::Percent(_)) {
+            w
+        } else {
+            mw
+        };
+        self.block(id, fx, cw, &mut sub);
         self.flex_item = outer;
         let bottom = sub.y + sub.collapsed().max(0.0);
         // An image pushed to the next page starts there.
@@ -940,7 +1004,8 @@ impl<'a> Ctx<'a> {
                 }
                 _ if self.style(id).float != Side::None => true,
                 // ponytail: an inline containing blocks becomes a block; its inline decorations are lost
-                Display::Inline | Display::InlineBlock => self.contains_block(id),
+                Display::Inline => self.contains_block(id),
+                Display::InlineBlock => false,
                 _ => true,
             },
             _ => false,
@@ -1541,6 +1606,7 @@ impl<'a> Ctx<'a> {
                     edge: None,
                     rise,
                     leader: false,
+                    atomic: None,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
                 for c in t.chars() {
@@ -1596,6 +1662,25 @@ impl<'a> Ctx<'a> {
                     piece: Some(out.len()),
                 });
             }
+            NodeData::Element(el)
+                if s.display == Display::InlineBlock && el.tag != "img" && el.tag != "br" =>
+            {
+                let atomic = self.atomic_box(id, avail);
+                out.push(Piece {
+                    node: id,
+                    text: String::new(),
+                    font: 0,
+                    bg,
+                    brk: false,
+                    image: None,
+                    link,
+                    edge: None,
+                    rise: rise + self.baseline_shift(id),
+                    leader: false,
+                    atomic: Some(Box::new(atomic)),
+                });
+                *prev_space = false;
+            }
             NodeData::Element(el) if el.tag == "::leader" => {
                 let mut text = String::new();
                 self.text_content(id, &mut text);
@@ -1610,6 +1695,7 @@ impl<'a> Ctx<'a> {
                     edge: None,
                     rise,
                     leader: true,
+                    atomic: None,
                 });
                 *prev_space = false;
             }
@@ -1629,6 +1715,7 @@ impl<'a> Ctx<'a> {
                             edge: None,
                             rise: rise + self.baseline_shift(id),
                             leader: false,
+                            atomic: None,
                         });
                         *prev_space = brk;
                     }
@@ -1667,6 +1754,7 @@ impl<'a> Ctx<'a> {
                     edge: Some((open, width)),
                     rise,
                     leader: false,
+                    atomic: None,
                 };
                 if boxed {
                     out.push(edge(true, ml + left));
@@ -1702,6 +1790,7 @@ impl<'a> Ctx<'a> {
                 edge: None,
                 rise: 0.0,
                 leader: false,
+                atomic: None,
             });
         }
         for &id in run {
@@ -1753,6 +1842,10 @@ impl<'a> Ctx<'a> {
                         // Images sit on the baseline.
                         if let Some((_, _, h)) = p.image {
                             return (ab.max(h + p.rise), be.max(-p.rise));
+                        }
+                        if let Some(a) = &p.atomic {
+                            let (h, b) = (a.h, a.baseline);
+                            return (ab.max(b + p.rise), be.max(h - b - p.rise));
                         }
                         let s = self.style(p.node);
                         let (a, b) = self.metrics(p.font, s.font_size, s.line_height);
@@ -1853,6 +1946,13 @@ impl<'a> Ctx<'a> {
                         self.emit_run(p, &text, pen + leader_w - width, baseline, width, 0.0);
                     }
                     pen += leader_w;
+                    continue;
+                }
+                if let Some(a) = &p.atomic {
+                    let top = baseline - a.baseline;
+                    self.items
+                        .extend(a.items.iter().map(|i| i.clone().shifted(pen, top)));
+                    pen += a.w;
                     continue;
                 }
                 if let Some((image, w, h)) = p.image {
@@ -2169,6 +2269,17 @@ impl<'a> Ctx<'a> {
                 });
                 continue;
             }
+            if let Some(width) = p.atomic.as_ref().map(|a| a.w) {
+                atoms.push(Atom {
+                    piece: i,
+                    start: 0,
+                    end: 0,
+                    width,
+                    kind: Kind::Image,
+                    suffix: None,
+                });
+                continue;
+            }
             if let Some((_, width, _)) = p.image {
                 atoms.push(Atom {
                     piece: i,
@@ -2364,14 +2475,15 @@ impl<'a> Ctx<'a> {
                 "..."
             };
             let mark_w = self.measure(p.font, mark, s);
-            if width + atom.width + mark_w <= room + EPS || p.image.is_some() && kept.is_empty() {
+            let atomic = p.image.is_some() || p.atomic.is_some();
+            if width + atom.width + mark_w <= room + EPS || atomic && kept.is_empty() {
                 width += atom.width;
                 kept.push(atom);
                 continue;
             }
             // The longest start of this atom that fits with the mark.
             // ponytail: an image there is dropped and gets no mark
-            if p.image.is_some() || p.edge.is_some() {
+            if atomic || p.edge.is_some() {
                 break;
             }
             let text = p.text.get(atom.start..atom.end).unwrap_or_default();
@@ -3971,6 +4083,34 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn inline_blocks() {
+        let l = lay(
+            &format!(
+                "{BODY}<p>a <span style='display: inline-block; width: 50pt; height: 20pt; border: 1pt solid'>b</span> c\
+                 <span style='display: inline-block; width: 50%'><p>d</p><p>e</p></span></p>\
+                 <div style='float: left; width: 50%; border: 1pt solid'>f</div>"
+            ),
+            200.0,
+        );
+        let t = texts(&l);
+        let (a, b, c) = (t[0], t[1], t[2]);
+        // b sits inside its box on the line, c after the box's full width.
+        assert!(
+            b.0 > a.0 && (c.0 - (b.0 - 1.0) - 52.0).abs() < 0.01,
+            "{t:?}"
+        );
+        assert_eq!(a.1, c.1);
+        let r = rects(&l);
+        assert!(r.iter().any(|r| (r.2 - 52.0).abs() < 0.01), "{r:?}");
+        // The second box is half the line wide, on a line of its own; its
+        // baseline is that of its last line, e.
+        let (d, e) = (t[3], t[4]);
+        assert!(e.1 > d.1 && d.0 == e.0);
+        // A float's percentage width is of its containing block.
+        assert!(r.iter().any(|r| (r.2 - 102.0).abs() < 0.01), "{r:?}");
     }
 
     #[test]
