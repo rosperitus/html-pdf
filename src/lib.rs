@@ -387,9 +387,14 @@ const MAX_RUNS: usize = 1000;
 /// Lays `html` out once, and again with the pages that `target-counter()`
 /// found when it is used.
 /// ponytail: page numbers of other widths may move targets; a third pass would settle them
+#[cfg(test)]
 fn paginate(html: &str, opts: &Options) -> Result<Paged> {
+    paginate_in(html, opts, &opts.fonts)
+}
+
+fn paginate_in(html: &str, opts: &Options, fonts: &[Font]) -> Result<Paged> {
     let targets = style::Targets::default();
-    let paged = paginate_with(html, opts, &targets)?;
+    let paged = paginate_with(html, opts, fonts, &targets)?;
     if !targets.used.get() {
         return Ok(paged);
     }
@@ -406,11 +411,16 @@ fn paginate(html: &str, opts: &Options) -> Result<Paged> {
         pages,
         ..Default::default()
     };
-    paginate_with(html, opts, &targets)
+    paginate_with(html, opts, fonts, &targets)
 }
 
-fn paginate_with(html: &str, opts: &Options, targets: &style::Targets) -> Result<Paged> {
-    if opts.fonts.is_empty() {
+fn paginate_with(
+    html: &str,
+    opts: &Options,
+    fonts: &[Font],
+    targets: &style::Targets,
+) -> Result<Paged> {
+    if fonts.is_empty() {
         return Err(Error::Font("no fonts given".into()));
     }
     let mut dom = html::parse(html);
@@ -460,7 +470,7 @@ fn paginate_with(html: &str, opts: &Options, targets: &style::Targets) -> Result
         let (run, run_images) = paginate_run(
             &dom,
             &styled.styles,
-            opts,
+            (opts, fonts),
             resolve,
             (page_rule, rule),
             pages.len(),
@@ -600,7 +610,7 @@ fn page_runs(dom: &html::Dom, styles: &[style::Style]) -> Runs {
 fn paginate_run(
     dom: &html::Dom,
     styles: &[style::Style],
-    opts: &Options,
+    (opts, fonts): (&Options, &[Font]),
     resolve: layout::Resolve,
     (rule, index): (&css::PageRule, usize),
     first: usize,
@@ -623,7 +633,7 @@ fn paginate_run(
     let lay = layout::layout_from(
         dom,
         styles,
-        &opts.fonts,
+        fonts,
         (pw - ml - mr).max(0.0),
         page_h,
         first_top,
@@ -830,7 +840,48 @@ fn paginate_run(
     Ok((pages, lay.images))
 }
 
+/// Font files named by `@font-face` rules, loaded through `resources`, with the rules.
+fn font_face_data(html: &str, opts: &Options) -> Vec<(Vec<u8>, css::FontFace)> {
+    let lower = html.to_ascii_lowercase();
+    if !lower.contains("@font-face") && !lower.contains("<link") {
+        return Vec::new();
+    }
+    let none = |_: &str| None;
+    let resolve: layout::Resolve = opts.resources.as_deref().unwrap_or(&none);
+    let styled = style::cascade(&html::parse(html), resolve);
+    styled
+        .font_faces
+        .into_iter()
+        .filter_map(|face| {
+            // The first source that loads as a TrueType font.
+            let data = face.src.iter().find_map(|src| {
+                let bytes = image::data_uri(src).or_else(|| resolve(src))?;
+                Font::new(&bytes).is_ok().then_some(bytes)
+            })?;
+            Some((data, face))
+        })
+        .collect()
+}
+
 pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
+    // Fonts from @font-face join the given ones, named as the rule says.
+    let loaded = font_face_data(html, opts);
+    let fonts: std::borrow::Cow<[Font]> = if loaded.is_empty() {
+        std::borrow::Cow::Borrowed(&opts.fonts)
+    } else {
+        let mut fonts = opts.fonts.clone();
+        for (data, face) in &loaded {
+            let Ok(mut f) = Font::new(data) else {
+                continue;
+            };
+            f.family.clone_from(&face.family);
+            f.weight = face.weight.unwrap_or(f.weight);
+            f.italic = face.italic.unwrap_or(f.italic);
+            fonts.push(f);
+        }
+        std::borrow::Cow::Owned(fonts)
+    };
+    let fonts = &*fonts;
     let Paged {
         pages,
         images,
@@ -838,7 +889,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         rules,
         info,
         lang,
-    } = paginate(html, opts)?;
+    } = paginate_in(html, opts, fonts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
     for (p, page) in pages.iter().enumerate() {
@@ -849,14 +900,13 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         }
     }
 
-    let mut doc = pdf::Document::new(&opts.fonts);
+    let mut doc = pdf::Document::new(fonts);
     doc.info = info;
     doc.lang = lang;
     for img in images {
         doc.add_image(img);
     }
-    let faces: Vec<_> = opts
-        .fonts
+    let faces: Vec<_> = fonts
         .iter()
         .map(|f| (f.family.as_str(), f.weight, f.italic))
         .collect();
@@ -892,8 +942,7 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
             .filter(|(b, _, _)| shown.iter().flatten().any(|s| std::ptr::eq(*s, *b)));
         for (b, s, font) in page_boxes {
             let text = margin_text(&b.content, index + 1, count, &strings);
-            let Some(f) = opts
-                .fonts
+            let Some(f) = fonts
                 .get(*font)
                 .filter(|_| !text.is_empty() && s.color.a > 0)
             else {
@@ -1327,6 +1376,27 @@ mod tests {
         assert!(text.contains(" 0 R /Info "));
         let bare = render("<p>x", &opts).unwrap();
         assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
+    }
+
+    #[test]
+    fn font_faces() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        opts.resources = Some(Box::new(move |src: &str| {
+            log.borrow_mut().push(src.to_owned());
+            (src == "Fonts/Brand.ttf").then(|| noto.to_vec())
+        }));
+        let html = "<style>@font-face { font-family: 'Brand Sans'; font-weight: 700;
+               src: local(Brand), url(x.woff2) format('woff2'), url(none.ttf), url('Fonts/Brand.ttf') format('truetype') }
+             @font-face { font-family: Broken; src: url(none.ttf) }
+             b { font-family: 'brand sans' }</style><p>a <b>b</b>";
+        let pdf = String::from_utf8_lossy(&render(html, &opts).unwrap()).into_owned();
+        // The regular font and the @font-face one, both drawn.
+        assert!(pdf.contains("/F0 ") && pdf.contains("/F1 "), "{pdf}");
+        assert!(!asked.borrow().iter().any(|a| a.contains("woff")));
+        assert!(asked.borrow().iter().any(|a| a == "Fonts/Brand.ttf"));
     }
 
     #[test]

@@ -272,6 +272,7 @@ pub struct Styled {
     pub page: PageRule,
     /// `::before` and `::after` boxes to insert: element, which, style.
     pub pseudos: Vec<(usize, PseudoElement, Style)>,
+    pub font_faces: Vec<css::FontFace>,
 }
 
 /// Adds the `::before` and `::after` boxes of `styled` to `dom` as elements
@@ -708,6 +709,7 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
     Styled {
         styles,
         page: sheet.page,
+        font_faces: sheet.font_faces,
         pseudos,
     }
 }

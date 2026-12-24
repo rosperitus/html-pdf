@@ -6,6 +6,7 @@ use ttf_parser::{Face, GlyphId, Permissions, Tag, name_id};
 use crate::error::{Error, Result};
 
 /// A TrueType font borrowed from caller-owned bytes.
+#[derive(Clone)]
 pub struct Font<'a> {
     pub(crate) data: &'a [u8],
     pub(crate) face: Face<'a>,

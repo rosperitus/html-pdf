@@ -12,6 +12,18 @@ use std::str::Chars;
 pub struct Sheet {
     pub rules: Vec<Rule>,
     pub page: PageRule,
+    pub font_faces: Vec<FontFace>,
+}
+
+/// An `@font-face` rule: the family it names and where its file is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontFace {
+    /// Lowercase.
+    pub family: String,
+    /// `url()` sources in order, as written.
+    pub src: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: Option<bool>,
 }
 
 pub struct Rule {
@@ -736,6 +748,7 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
             let name_len = at.find(|c: char| !is_ident(c)).unwrap_or(at.len());
             let (name, cond) = at.split_at(name_len);
             match name.to_ascii_lowercase().as_str() {
+                "font-face" => sheet.font_faces.extend(font_face(body)),
                 "media" if depth < MAX_NESTING && media_matches(cond) => {
                     parse_rules(body, sheet, depth + 1)
                 }
@@ -2794,6 +2807,60 @@ fn bg_repeat(v: &str) -> Option<[bool; 2]> {
         }
         _ => None,
     }
+}
+
+/// Parses the body of an `@font-face` rule; `None` without a family or a source.
+fn font_face(body: &str) -> Option<FontFace> {
+    let mut face = FontFace::default();
+    let unquote = |v: &str| {
+        let v = v.trim();
+        v.strip_prefix(['"', '\''])
+            .and_then(|r| r.strip_suffix(['"', '\'']))
+            .unwrap_or(v)
+            .to_owned()
+    };
+    for decl in split_top(body, |c| c == ';') {
+        let Some((name, value)) = decl.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        let lower = value.to_ascii_lowercase();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "font-family" => face.family = unquote(value).to_lowercase(),
+            "src" => {
+                for source in split_top(value, |c| c == ',') {
+                    let source = source.trim();
+                    let low = source.to_ascii_lowercase();
+                    // Only TrueType files can be read.
+                    if ["woff", "embedded-opentype", "svg"].iter().any(|f| {
+                        low.contains(&format!("format(\"{f}"))
+                            || low.contains(&format!("format('{f}"))
+                    }) {
+                        continue;
+                    }
+                    let Some(start) = low.find("url(") else {
+                        continue;
+                    };
+                    let inner = source.get(start + 4..).unwrap_or_default();
+                    let end = inner.find(')').unwrap_or(inner.len());
+                    let url = unquote(inner.get(..end).unwrap_or_default());
+                    if !url.is_empty() {
+                        face.src.push(url);
+                    }
+                }
+            }
+            "font-weight" => {
+                let first = lower.split_whitespace().next().unwrap_or_default();
+                face.weight = match font_weight(first) {
+                    Some(FontWeight::Abs(w)) => Some(w),
+                    _ => None,
+                };
+            }
+            "font-style" => face.italic = Some(lower != "normal"),
+            _ => {}
+        }
+    }
+    (!face.family.is_empty() && !face.src.is_empty()).then_some(face)
 }
 
 fn decoration_style(v: &str) -> Option<DecorationStyle> {

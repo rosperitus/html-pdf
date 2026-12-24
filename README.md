@@ -354,7 +354,9 @@ the line and the page.
 place of the file name, and `<meta name>` `author`, `description`, `keywords` and `generator`
 fill Author, Subject, Keywords and Creator. `<html lang>` sets the document language.
 
-**Fonts.** TrueType (`.ttf`) only. `font-family` picks a font by the family name stored in
+**Fonts.** TrueType (`.ttf`) only. `@font-face` rules add fonts loaded through `resources`
+(or `data:` URIs) under their `font-family`, `font-weight` and `font-style`; `local()` and
+WOFF sources are skipped, and the first source that loads as TrueType is used. `font-family` picks a font by the family name stored in
 the file, then by italic and closest weight. Families that match nothing, generic ones such
 as `monospace` included, use the first font. Each font is embedded as a subset of the glyphs
 the document uses, with a ToUnicode map, so text can be searched and copied.
