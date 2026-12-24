@@ -21,6 +21,7 @@ mod pdf;
 mod style;
 mod subset;
 mod svg;
+mod webp;
 
 pub use error::{Error, Result};
 
@@ -57,7 +58,7 @@ pub struct Options<'a> {
     pub margin: [f32; 4],
     /// Loads `<img src>` values other than `data:` URIs and
     /// `<link rel="stylesheet" href>` files, for example from disk. The
-    /// attribute value comes as written. JPEG and PNG are supported; images
+    /// attribute value comes as written. JPEG, PNG, GIF, WebP and SVG are supported; images
     /// and stylesheets that fail to load or decode are left out.
     pub resources: Option<Loader<'a>>,
     /// Password protection: AES-128, PDF 1.6 and later readers.

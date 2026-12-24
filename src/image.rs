@@ -1,4 +1,4 @@
-//! JPEG, PNG and GIF to PDF image XObjects (ISO 32000-1 §8.9).
+//! JPEG, PNG, GIF (and through other modules WebP and SVG) to PDF image XObjects (ISO 32000-1 §8.9).
 //!
 //! JPEG data and opaque PNG data go into the PDF unchanged: DCTDecode, and
 //! FlateDecode with the PNG predictor. PNGs with alpha are decoded, to
@@ -32,6 +32,8 @@ pub fn decode(bytes: &[u8]) -> Option<Image> {
         png(bytes)
     } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         gif(bytes)
+    } else if bytes.get(8..12) == Some(b"WEBP") {
+        crate::webp::decode(bytes)
     } else if crate::svg::sniff(bytes) {
         crate::svg::from_bytes(bytes)
     } else {
