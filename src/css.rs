@@ -498,6 +498,11 @@ pub enum Decl {
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
     WordSpacing(Length),
+    /// `column-count` and `column-width`; `None` for `auto`.
+    ColumnCount(Option<u32>),
+    ColumnWidth(Option<Length>),
+    /// One part of `column-rule`, as for `outline`.
+    ColumnRule(OutlinePart),
     ZIndex(Option<i32>),
     /// `text-decoration-line`: underline, line-through, overline.
     DecorationLine([bool; 3]),
@@ -1738,6 +1743,36 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             "capitalize" => TextTransform::Capitalize,
             _ => return None,
         })),
+        "columns" => {
+            let (mut count, mut width) = (None, None);
+            for t in &tokens {
+                match *t {
+                    "auto" => {}
+                    t if t.chars().all(|c| c.is_ascii_digit()) => count = Some(column_count(t)?),
+                    t => width = Some(non_negative(t).filter(|l| *l != Length::Auto)?),
+                }
+            }
+            Some(vec![Decl::ColumnCount(count), Decl::ColumnWidth(width)])
+        }
+        "column-count" => one(Decl::ColumnCount(match value {
+            "auto" => None,
+            v => Some(column_count(v)?),
+        })),
+        "column-width" => one(Decl::ColumnWidth(match value {
+            "auto" => None,
+            v => Some(non_negative(v).filter(|l| *l != Length::Auto)?),
+        })),
+        "column-rule" => {
+            let (w, s, c) = border(&tokens)?;
+            Some(vec![
+                Decl::ColumnRule(OutlinePart::Width(w)),
+                Decl::ColumnRule(OutlinePart::Style(s)),
+                Decl::ColumnRule(OutlinePart::Color(c)),
+            ])
+        }
+        "column-rule-width" => one(Decl::ColumnRule(OutlinePart::Width(border_width(value)?))),
+        "column-rule-style" => one(Decl::ColumnRule(OutlinePart::Style(border_style(value)?))),
+        "column-rule-color" => one(Decl::ColumnRule(OutlinePart::Color(border_color(value)?))),
         "z-index" => one(Decl::ZIndex(match value {
             "auto" => None,
             v => Some(v.parse().ok()?),
@@ -2013,9 +2048,10 @@ fn flex_basis(v: &str) -> Option<Length> {
     }
 }
 
+/// `normal` is `Auto`: none in flex and grid, 1em between columns.
 fn gap(v: &str) -> Option<Length> {
     match v {
-        "normal" => Some(Length::Pt(0.0)),
+        "normal" => Some(Length::Auto),
         _ => non_negative(v).filter(|l| *l != Length::Auto),
     }
 }
@@ -2861,6 +2897,14 @@ fn font_face(body: &str) -> Option<FontFace> {
         }
     }
     (!face.family.is_empty() && !face.src.is_empty()).then_some(face)
+}
+
+/// Columns past this many are dropped.
+const MAX_COLUMNS: u32 = 1000;
+
+fn column_count(v: &str) -> Option<u32> {
+    let n: u32 = v.parse().ok()?;
+    (n >= 1).then_some(n.min(MAX_COLUMNS))
 }
 
 fn decoration_style(v: &str) -> Option<DecorationStyle> {

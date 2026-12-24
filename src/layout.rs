@@ -260,6 +260,7 @@ pub fn layout_from(
         image_ids: HashMap::new(),
         ordinal: 0,
         inside_marker: None,
+        atomic_depth: 0,
         page_h: page_height,
         first_top,
         width,
@@ -343,6 +344,10 @@ fn paint_order(
 
 /// Tolerance for float comparisons against page boundaries.
 const EPS: f32 = 0.01;
+
+/// Inline blocks nested deeper than this flow as inline content, which
+/// bounds the recursion of laying each one out on its own.
+const MAX_ATOMIC_DEPTH: u32 = 32;
 
 /// Vertical position plus the adjoining margins not yet resolved (CSS 2.1 §8.3.1).
 #[derive(Default)]
@@ -487,6 +492,8 @@ struct Ctx<'a> {
     /// An `inside` list marker waiting for the item's first line: the node
     /// styling it and its text.
     inside_marker: Option<(usize, String)>,
+    /// Inline blocks being laid out inside one another.
+    atomic_depth: u32,
     page_h: f32,
     /// Where content starts on the first page.
     first_top: f32,
@@ -821,6 +828,157 @@ impl<'a> Ctx<'a> {
 
     /// Places the float `id` in the content box at `x`, `w` wide: as high as
     /// the content so far allows, beside earlier floats if it fits there.
+    /// Lays out the children of `id` in balanced columns (CSS Multi-column
+    /// 1), in a content box at `x`, `w` wide; false when one column it is.
+    /// Content too long for the rest of the page fills columns as tall as
+    /// that room, then sets of them as tall on the next pages.
+    /// ponytail: those later sets leave the rest of their page empty, the last
+    /// set is not balanced, and a box split between columns draws its
+    /// background in the first one only
+    fn multicol(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) -> bool {
+        let s = self.style(id);
+        let gap = match s.flex.column_gap {
+            Size::Pt(v) => v,
+            Size::Percent(p) => p * w / 100.0,
+            Size::Auto => s.font_size,
+        }
+        .max(0.0);
+        // CSS Multi-column 1 §3.4: as many columns as fit the width, at most the count.
+        let n = match s.columns {
+            (count, Some(cw)) if cw > 0.0 => {
+                let fit = ((w + gap) / (cw + gap)).floor().max(1.0) as u32;
+                count.map_or(fit, |c| c.min(fit))
+            }
+            (Some(c), _) => c,
+            _ => 1,
+        };
+        let cw = (w - gap * (n.saturating_sub(1)) as f32) / n.max(1) as f32;
+        if n < 2 || cw < 1.0 || !cw.is_finite() {
+            return false;
+        }
+        flow.resolve();
+        let mut top = flow.y;
+        let (items0, floats0, positioned0, pending0) = (
+            self.items.len(),
+            self.floats.len(),
+            self.positioned.len(),
+            self.pending.len(),
+        );
+        // Lays the content out in columns `colh` tall, as pages: its items and height.
+        let lay = |cx: &mut Self, colh: f32| {
+            let mut sub = Flow {
+                page_h: colh,
+                ..Flow::default()
+            };
+            cx.children(id, 0.0, cw, &mut sub);
+            sub.resolve();
+            let items = cx.items.split_off(items0.min(cx.items.len()));
+            cx.floats.truncate(floats0);
+            cx.positioned.truncate(positioned0);
+            cx.pending.truncate(pending0);
+            (items, sub.y)
+        };
+        let (_, total) = lay(self, f32::INFINITY);
+        if total <= 0.0 {
+            return true;
+        }
+        // The shortest column height that fits the content in `n` columns.
+        let fits =
+            |h: f32, end: f32| end <= h * n as f32 + EPS && ((end - EPS) / h).floor() < n as f32;
+        let (mut lo, mut hi) = (total / n as f32, total);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            let (_, end) = lay(self, mid);
+            if fits(mid, end) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+            if hi - lo < 0.5 {
+                break;
+            }
+        }
+        // Too tall for the room left on the page: columns as tall as the room.
+        let mut colh = hi;
+        if flow.paged() {
+            let mut room = flow.next_page(top) - top;
+            if colh > room + EPS {
+                if room < flow.page_h / 3.0 {
+                    top = flow.next_page(top);
+                    room = flow.next_page(top) - top;
+                }
+                colh = room.min(colh).max(1.0);
+            }
+        }
+        let (items, end) = lay(self, colh);
+        // Column `j` of the content: its set, top and column within the set.
+        let set_top = |k: usize| {
+            if k == 0 {
+                top
+            } else {
+                flow.next_page(top) + (k - 1) as f32 * flow.page_h
+            }
+        };
+        let columns = ((end - EPS) / colh).floor().max(0.0) as usize + 1;
+        let sets = columns.div_ceil(n as usize);
+        for mut item in items {
+            let y = match &item {
+                Item::Rect { y, .. }
+                | Item::Round { y, .. }
+                | Item::Text { y, .. }
+                | Item::Image { y, .. }
+                | Item::Dashed { y, .. }
+                | Item::Link { y, .. }
+                | Item::Anchor { y, .. }
+                | Item::Mark { y, .. }
+                | Item::Heading { y, .. }
+                | Item::Background { y, .. }
+                | Item::Clip { y, .. } => *y,
+                Item::Unclip => 0.0,
+            };
+            let j = ((y + EPS) / colh).floor().max(0.0) as usize;
+            let (set, col) = (j / n as usize, j % n as usize);
+            let bottom = (j + 1) as f32 * colh;
+            // Boxes running into the next column end at this one's bottom.
+            if let Item::Rect { y, h, .. }
+            | Item::Round { y, h, .. }
+            | Item::Background { y, h, .. } = &mut item
+            {
+                *h = h.min(bottom - *y).max(0.0);
+            }
+            item.shift(x + col as f32 * (cw + gap), set_top(set) - j as f32 * colh);
+            self.items.push(item);
+        }
+        let (rw, rstyle, rcolor) = s.column_rule;
+        // Height of each set: full, but the last as tall as its tallest column.
+        let set_h = |k: usize| {
+            if k + 1 < sets {
+                colh
+            } else {
+                (end - (k * n as usize) as f32 * colh).clamp(0.0, colh)
+            }
+        };
+        if rstyle != BorderStyle::None && rw > 0.0 {
+            let color = rcolor.unwrap_or(s.color);
+            for k in 0..sets {
+                let in_set = (columns - k * n as usize).min(n as usize);
+                for c in 1..in_set {
+                    let rx = x + c as f32 * (cw + gap) - (gap + rw) / 2.0;
+                    border(
+                        &mut self.items,
+                        rstyle,
+                        3,
+                        (rx, set_top(k), rw, set_h(k)),
+                        color,
+                    );
+                }
+            }
+        }
+        let last = sets.saturating_sub(1);
+        flow.y = set_top(last) + set_h(last);
+        true
+    }
+
     /// Shrink-to-fit margin-box width of `id` in a containing block `w`
     /// wide, or its specified width.
     fn shrink_width(&mut self, id: usize, w: f32) -> f32 {
@@ -866,6 +1024,7 @@ impl<'a> Ctx<'a> {
         let (start, floats, positioned) =
             (self.items.len(), self.floats.len(), self.positioned.len());
         let (static_pos, link, outer) = (self.static_pos, self.link, self.flex_item.take());
+        self.atomic_depth += 1;
         let cw = if matches!(self.style(id).width, Size::Percent(_)) && avail.is_finite() {
             avail
         } else {
@@ -873,6 +1032,7 @@ impl<'a> Ctx<'a> {
         };
         self.block(id, 0.0, cw, &mut sub);
         (self.static_pos, self.link, self.flex_item) = (static_pos, link, outer);
+        self.atomic_depth -= 1;
         // Its floats and positioned boxes paint with it, in place.
         self.floats.truncate(floats);
         self.positioned.truncate(positioned);
@@ -1305,6 +1465,7 @@ impl<'a> Ctx<'a> {
             self.flex(id, content_x, width, height, flow);
         } else if s.display == Display::Grid {
             self.css_grid(id, content_x, width, flow);
+        } else if s.columns != (None, None) && self.multicol(id, content_x, width, flow) {
         } else {
             let lines = flow.line_tops.len();
             let inside = s.display == Display::ListItem && s.list_inside;
@@ -1683,8 +1844,12 @@ impl<'a> Ctx<'a> {
                     piece: Some(out.len()),
                 });
             }
+            // ponytail: past MAX_ATOMIC_DEPTH nested inline blocks the inner ones flow as inline
             NodeData::Element(el)
-                if s.display == Display::InlineBlock && el.tag != "img" && el.tag != "br" =>
+                if s.display == Display::InlineBlock
+                    && el.tag != "img"
+                    && el.tag != "br"
+                    && self.atomic_depth < MAX_ATOMIC_DEPTH =>
             {
                 let atomic = self.atomic_box(id, avail);
                 out.push(Piece {
@@ -4104,6 +4269,48 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn columns() {
+        let para = (0..12)
+            .map(|i| format!("<p>line {i}</p>"))
+            .collect::<String>();
+        let l = lay(
+            &format!(
+                "{BODY}<div style='columns: 3; column-gap: 10pt; column-rule: 1pt solid red'>{para}</div><p>after</p>"
+            ),
+            320.0,
+        );
+        let t = texts(&l);
+        let xs: Vec<f32> = t.iter().map(|t| t.0).collect();
+        // Three columns 100pt wide, four lines each, then the text after them.
+        assert_eq!(xs.iter().filter(|x| **x == 0.0).count(), 5, "{t:?}");
+        assert_eq!(xs.iter().filter(|x| **x == 110.0).count(), 4, "{t:?}");
+        assert_eq!(xs.iter().filter(|x| **x == 220.0).count(), 4, "{t:?}");
+        let (first, after) = (t[0], t[t.len() - 1]);
+        assert_eq!(after.2, "after");
+        assert!((t[4].1 - first.1).abs() < 0.01 && after.1 > t[3].1, "{t:?}");
+        let rules = rects(&l).iter().filter(|r| r.2 == 1.0).count();
+        assert_eq!(rules, 2);
+        // On pages: columns as tall as the room left, then a set on the next page.
+        let para = (0..40)
+            .map(|i| format!("<p>line {i}</p>"))
+            .collect::<String>();
+        let l = paged(
+            &format!("{BODY}<div style='columns: 2'>{para}</div>"),
+            200.0,
+            200.0,
+        );
+        let t = texts(&l);
+        assert!(t.iter().all(|t| (t.1 % 200.0) < 200.0 && t.0 < 200.0));
+        let second_set = t.iter().filter(|t| t.1 > 200.0).count();
+        assert!(
+            second_set > 0 && t.iter().any(|t| t.1 < 200.0 && t.0 > 50.0),
+            "{t:?}"
+        );
+        // Every line is drawn once.
+        assert_eq!(t.len(), 40);
     }
 
     #[test]

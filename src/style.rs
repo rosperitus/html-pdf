@@ -80,6 +80,10 @@ pub struct Style {
     pub letter_spacing: f32,
     pub word_spacing: f32,
     pub z_index: Option<i32>,
+    /// `column-count` and `column-width` in points.
+    pub columns: (Option<u32>, Option<f32>),
+    /// `column-rule` width, style and color.
+    pub column_rule: (f32, BorderStyle, Option<Color>),
     /// From `overflow-wrap` and `word-break`: `Some(true)` for `break-all`.
     pub word_break: Option<bool>,
     pub decoration: Decoration,
@@ -143,8 +147,8 @@ impl Default for FlexStyle {
             shrink: 1.0,
             basis: Size::Auto,
             order: 0,
-            row_gap: Size::Pt(0.0),
-            column_gap: Size::Pt(0.0),
+            row_gap: Size::Auto,
+            column_gap: Size::Auto,
             columns: Rc::default(),
             column: GridPlacement::default(),
         }
@@ -197,6 +201,8 @@ impl Style {
             letter_spacing: 0.0,
             word_spacing: 0.0,
             z_index: None,
+            columns: (None, None),
+            column_rule: (2.25, BorderStyle::None, None),
             word_break: None,
             decoration: Decoration::default(),
             text_shadow: None,
@@ -261,6 +267,8 @@ impl Style {
             counters: None,
             string_set: None,
             z_index: None,
+            columns: (None, None),
+            column_rule: (2.25, BorderStyle::None, None),
             ..parent.clone()
         }
     }
@@ -1265,6 +1273,14 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),
         Decl::WordSpacing(l) => s.word_spacing = abs(*l, em, rem),
         Decl::ZIndex(z) => s.z_index = *z,
+        Decl::ColumnCount(n) => s.columns.0 = *n,
+        Decl::ColumnWidth(w) => s.columns.1 = w.map(|w| abs(w, em, rem)),
+        Decl::ColumnRule(part) => match *part {
+            OutlinePart::Width(l) => s.column_rule.0 = abs(l, em, rem),
+            OutlinePart::Style(st) => s.column_rule.1 = st,
+            OutlinePart::Color(c) => s.column_rule.2 = c,
+            OutlinePart::Offset(_) => {}
+        },
         Decl::WordBreak(b) => s.word_break = *b,
         Decl::Decoration(d) => s.decoration = *d,
         Decl::DecorationLine([u, l, o]) => {

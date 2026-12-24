@@ -268,6 +268,12 @@ to the height of its line. Flex columns (`column`, `column-reverse`) stack items
 flow with `gap`, uncollapsed margins and `align-items`/`align-self` across; items do not grow
 or shrink along the column and `justify-content` has no effect there.
 
+**Columns.** `columns`, `column-count`, `column-width`, `column-gap` (`1em` by default) and
+`column-rule` split a block's content into columns of equal height, as in a newspaper. Content
+longer than the room left on the page fills columns as tall as that room and goes on in sets
+of columns on the next pages; the last set is not balanced and a box split between columns
+paints its background in the first only.
+
 **Floats.** `float: left | right` on blocks and images, with `clear`. A float is as wide as
 its content or its `width`, sits beside earlier floats when there is room, and the lines of
 following paragraphs wrap around it; it paints over the backgrounds of the blocks it overlaps,
