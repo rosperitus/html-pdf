@@ -163,6 +163,7 @@ browsers for `h1`–`h6`, `p`, `div`, `span`, `b`, `strong`, `i`, `em`, `u`, `s`
 `table` and its parts, `img`, `figure`, `small`, `big`, `mark`, `q` (curly quotes, single
 when nested), `fieldset` and `legend` (the legend does not cut the border), `menu`, and the
 HTML5 sectioning elements; the `hidden` attribute hides an element. The parser
+numbers lists by `start`, `value`, `reversed` and `type` (`1`, `a`, `A`, `i`, `I`), and
 implies `html`, `body`, `tbody` and `tr`, closes `p`, `li` and table cells the way browsers do,
 and decodes numeric and common named character references.
 

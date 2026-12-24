@@ -910,12 +910,27 @@ impl<'a> Ctx<'a> {
                 .and_then(|e| e.attr(attr))
                 .and_then(|v| v.trim().parse::<i64>().ok())
         };
-        let mut ordinal = dom
-            .element(id)
-            .filter(|e| e.tag == "ol")
+        let ol = dom.element(id).filter(|e| e.tag == "ol");
+        // `reversed` counts down, from the number of items unless `start` says otherwise.
+        let step: i64 = if ol.is_some_and(|e| e.attr("reversed").is_some()) {
+            -1
+        } else {
+            1
+        };
+        let items = || {
+            let n = node
+                .children
+                .iter()
+                .filter(|&&c| {
+                    dom.element(c).is_some() && self.style(c).display == Display::ListItem
+                })
+                .count();
+            i64::try_from(n).unwrap_or(i64::MAX)
+        };
+        let mut ordinal = ol
             .and_then(|_| number(id, "start"))
-            .unwrap_or(1)
-            .saturating_sub(1);
+            .unwrap_or_else(|| if step < 0 { items() } else { 1 })
+            .saturating_sub(step);
         for &c in &node.children {
             let cs = self.style(c);
             // Text nodes share their parent's style, float included.
@@ -936,7 +951,7 @@ impl<'a> Ctx<'a> {
                     flow.y = clear;
                 }
                 if self.style(c).display == Display::ListItem {
-                    ordinal = number(c, "value").unwrap_or(ordinal.saturating_add(1));
+                    ordinal = number(c, "value").unwrap_or(ordinal.saturating_add(step));
                 }
                 if !run.is_empty() {
                     if self.inline(id, &run, x, w, flow) {
@@ -3507,6 +3522,21 @@ mod tests {
             .filter(|t| t.ends_with(' '))
             .collect();
         assert_eq!(markers, ["3. ", "10. ", "11. ", "• ", "I. ", "II. "]);
+        let typed = lay(
+            &format!(
+                "{BODY}<ol type=A><li>a<li type=i>b</ol><ol reversed><li>c<li>d<li>e</ol><ol reversed start=2><li>f<li value=7>g<li>h</ol>"
+            ),
+            200.0,
+        );
+        let markers: Vec<_> = texts(&typed)
+            .into_iter()
+            .map(|t| t.2)
+            .filter(|t| t.ends_with(' '))
+            .collect();
+        assert_eq!(
+            markers,
+            ["A. ", "ii. ", "3. ", "2. ", "1. ", "2. ", "7. ", "6. "]
+        );
         let nested = lay(
             &format!("{BODY}<ol><li>a<ul><li>b<ul><li>c</ul></ul></ol>"),
             200.0,

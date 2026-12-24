@@ -852,6 +852,29 @@ fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
             add("text-align", &a);
         }
     }
+    if let Some(t) = el
+        .attr("type")
+        .filter(|_| matches!(tag, "ol" | "ul" | "li"))
+    {
+        // Case matters: a and A, i and I differ.
+        let style = match t.trim() {
+            "1" => "decimal",
+            "a" => "lower-alpha",
+            "A" => "upper-alpha",
+            "i" => "lower-roman",
+            "I" => "upper-roman",
+            t if ["disc", "circle", "square", "none"]
+                .iter()
+                .any(|k| t.eq_ignore_ascii_case(k)) =>
+            {
+                t
+            }
+            _ => "",
+        };
+        if !style.is_empty() {
+            add("list-style-type", &style.to_ascii_lowercase());
+        }
+    }
     if let Some(v) = el.attr("valign").filter(|_| cell || row_or_group) {
         add("vertical-align", v);
     }
