@@ -557,43 +557,21 @@ impl Ctx<'_> {
                 max: TrackSize::Auto,
             });
         }
-        let n = tracks.len();
-
-        // Auto-placement, row by row.
-        let mut rows: Vec<Vec<(usize, usize, usize)>> = vec![Vec::new()];
-        let mut col = 0;
-        for (i, child) in children.iter().enumerate() {
-            let p = match child {
-                Child::Node(c) => self.style(*c).flex.column,
-                Child::Text(_) => crate::css::GridPlacement::default(),
-            };
-            // Lines are 1-based; negative ones count from the end line.
-            let line = |l: i32| -> usize {
-                let l = if l < 0 { n as i32 + 2 + l } else { l };
-                (l.max(1) as usize - 1).min(n)
-            };
-            let start = p.start.map(line);
-            let span = match (start, p.end.map(line)) {
-                (Some(a), Some(b)) if b > a => b - a,
-                _ => p.span as usize,
-            }
-            .clamp(1, n);
-            let start = start.map(|a| a.min(n - span));
-            let fits = match start {
-                Some(a) => a >= col,
-                None => col + span <= n,
-            };
-            if !fits && rows.last().is_some_and(|r| !r.is_empty()) {
-                rows.push(Vec::new());
-                col = 0;
-            }
-            let at = start.unwrap_or(col);
-            if let Some(r) = rows.last_mut() {
-                r.push((i, at, span));
-            }
-            col = at + span;
+        // Named areas wider than the template add auto columns.
+        let areas = s.flex.areas.clone();
+        let area_cols = areas.as_ref().and_then(|a| a.first()).map_or(0, Vec::len);
+        while tracks.len() < area_cols.min(MAX_COLUMNS) {
+            tracks.push(Track {
+                min: None,
+                max: TrackSize::Auto,
+            });
         }
-
+        let n = tracks.len();
+        let explicit = areas
+            .as_ref()
+            .map_or(0, |a| a.len())
+            .max(s.flex.rows.tracks.len());
+        let rows = self.grid_place(&children, (n, explicit), areas.as_deref());
         // Column widths: fixed, then auto from content, then fr from the rest.
         let mut content = vec![(0.0f32, 0.0f32); n];
         for &(i, c, span) in rows.iter().flatten() {
@@ -653,6 +631,16 @@ impl Ctx<'_> {
         }
         col_x.push(pen);
 
+        // Row heights from grid-template-rows: lengths are minimums.
+        // ponytail: fr rows are auto, and an item spanning rows sits in its first one
+        let row_min = |r: usize| match s.flex.rows.tracks.get(r) {
+            Some(Track {
+                max: TrackSize::Len(l),
+                ..
+            }) => length(*l, 0.0),
+            Some(Track { min: Some(l), .. }) => length(*l, 0.0),
+            _ => 0.0,
+        };
         flow.resolve();
         let mut top = flow.y;
         for (r, row) in rows.iter().enumerate() {
@@ -674,7 +662,11 @@ impl Ctx<'_> {
                     }
                 })
                 .collect();
-            let bottom = self.place_line(id, &children, &cells, top, 0.0, flow);
+            let bottom = if cells.is_empty() {
+                top + row_min(r)
+            } else {
+                self.place_line(id, &children, &cells, top, row_min(r), flow)
+            };
             top = if r + 1 < rows.len() {
                 bottom + row_gap
             } else {
@@ -682,6 +674,138 @@ impl Ctx<'_> {
             };
         }
         flow.y = top;
+    }
+}
+
+impl Ctx<'_> {
+    /// Places grid items: in named areas, on the lines they give, else in the
+    /// next free cells row by row (CSS Grid §8.5, sparse). Each row lists its
+    /// items as (child, column, column span).
+    fn grid_place(
+        &self,
+        children: &[Child],
+        (n, explicit_rows): (usize, usize),
+        areas: Option<&[Vec<String>]>,
+    ) -> Vec<Vec<(usize, usize, usize)>> {
+        // Rows past this many are folded back.
+        let max_rows = children
+            .len()
+            .saturating_add(explicit_rows)
+            .saturating_add(100);
+        let area = |name: &str| -> Option<(usize, usize, usize, usize)> {
+            let areas = areas?;
+            let cells = areas.iter().enumerate().flat_map(|(r, row)| {
+                row.iter()
+                    .enumerate()
+                    .filter(|(_, c)| *c == name)
+                    .map(move |(c, _)| (r, c))
+            });
+            let (mut r0, mut c0, mut r1, mut c1) = (usize::MAX, usize::MAX, 0, 0);
+            for (r, c) in cells {
+                (r0, c0, r1, c1) = (r0.min(r), c0.min(c), r1.max(r + 1), c1.max(c + 1));
+            }
+            (r1 > 0).then(|| (r0, r1 - r0, c0, c1 - c0))
+        };
+        // Lines are 1-based; negative ones count from the end line.
+        let span_of = |p: crate::css::GridPlacement, count: usize, limit: usize| {
+            let line = |l: i32| -> usize {
+                let l = if l < 0 { count as i32 + 2 + l } else { l };
+                (l.max(1) as usize - 1).min(limit)
+            };
+            let start = p.start.map(line);
+            let span = match (start, p.end.map(line)) {
+                (Some(a), Some(b)) if b > a => b - a,
+                _ => p.span as usize,
+            }
+            .clamp(1, limit.max(1));
+            (start.map(|a| a.min(limit.saturating_sub(span))), span)
+        };
+        let mut taken: Vec<Vec<bool>> = Vec::new();
+        let mut rows: Vec<Vec<(usize, usize, usize)>> = Vec::new();
+        let mut cursor = (0usize, 0usize);
+        let free = |taken: &Vec<Vec<bool>>, r: usize, c: usize, rs: usize, cs: usize| {
+            (r..r + rs).all(|r| {
+                (c..c + cs).all(|c| {
+                    !taken
+                        .get(r)
+                        .and_then(|row| row.get(c))
+                        .copied()
+                        .unwrap_or(false)
+                })
+            })
+        };
+        for (i, child) in children.iter().enumerate() {
+            let fs = match child {
+                Child::Node(c) => Some(&self.style(*c).flex),
+                Child::Text(_) => None,
+            };
+            let named = fs.and_then(|f| f.area.as_deref()).and_then(area);
+            let (row, rspan, col, cspan) = match (named, fs) {
+                (Some((r, rs, c, cs)), _) => (Some(r), rs, Some(c), cs),
+                (None, Some(f)) => {
+                    let (c, cs) = span_of(f.column, n, n);
+                    let (r, rs) = span_of(f.row, explicit_rows, max_rows);
+                    (r, rs, c, cs)
+                }
+                (None, None) => (None, 1, None, 1),
+            };
+            let cspan = cspan.min(n);
+            let (r, c) = match (row, col) {
+                (Some(r), Some(c)) => (r, c),
+                (Some(r), None) => {
+                    let c = (0..=n - cspan)
+                        .find(|&c| free(&taken, r, c, rspan, cspan))
+                        .unwrap_or(0);
+                    (r, c)
+                }
+                (None, fixed) => {
+                    let (mut r, mut c) = cursor;
+                    loop {
+                        let at = fixed.unwrap_or(c);
+                        let fits =
+                            at + cspan <= n && (fixed.is_none() || r > cursor.0 || at >= cursor.1);
+                        if fits && free(&taken, r, at, rspan, cspan) {
+                            break (r, at);
+                        }
+                        if fixed.is_none() && c + cspan < n {
+                            c += 1;
+                        } else {
+                            r += 1;
+                            c = 0;
+                        }
+                        if r > max_rows {
+                            break (r, at.min(n - cspan));
+                        }
+                    }
+                }
+            };
+            let r = r.min(max_rows);
+            if row.is_none() {
+                cursor = (r, c + cspan);
+            }
+            while taken.len() < r + rspan {
+                taken.push(vec![false; n]);
+            }
+            for row in taken.iter_mut().skip(r).take(rspan) {
+                for cell in row.iter_mut().skip(c).take(cspan) {
+                    *cell = true;
+                }
+            }
+            while rows.len() <= r {
+                rows.push(Vec::new());
+            }
+            if let Some(list) = rows.get_mut(r) {
+                list.push((i, c, cspan));
+            }
+        }
+        // Rows the areas name but no item fills still count.
+        while rows.len() < explicit_rows {
+            rows.push(Vec::new());
+        }
+        for row in &mut rows {
+            row.sort_by_key(|&(_, c, _)| c);
+        }
+        rows
     }
 }
 

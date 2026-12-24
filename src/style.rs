@@ -136,6 +136,10 @@ pub struct FlexStyle {
     /// Track lengths are `Length::Pt` or `Length::Percent`.
     pub columns: Rc<GridTemplate>,
     pub column: GridPlacement,
+    pub rows: Rc<GridTemplate>,
+    pub row: GridPlacement,
+    pub areas: Option<crate::css::GridAreas>,
+    pub area: Option<Rc<str>>,
 }
 
 impl Default for FlexStyle {
@@ -154,6 +158,10 @@ impl Default for FlexStyle {
             column_gap: Size::Auto,
             columns: Rc::default(),
             column: GridPlacement::default(),
+            rows: Rc::default(),
+            row: GridPlacement::default(),
+            areas: None,
+            area: None,
         }
     }
 }
@@ -1526,7 +1534,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Order(o) => s.flex.order = *o,
         Decl::RowGap(l) => s.flex.row_gap = size(*l),
         Decl::ColumnGap(l) => s.flex.column_gap = size(*l),
-        Decl::GridColumns(t) => {
+        Decl::GridColumns(t) | Decl::GridRows(t) => {
             // Lengths in em resolve now, against this element's font size.
             let pt = |l: Length| match size(l) {
                 Size::Pt(v) => Length::Pt(v),
@@ -1540,15 +1548,23 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
                     other => other,
                 },
             };
-            s.flex.columns = Rc::new(GridTemplate {
+            let fixed = Rc::new(GridTemplate {
                 tracks: t.tracks.iter().map(fix).collect(),
                 auto_repeat: t
                     .auto_repeat
                     .as_ref()
                     .map(|(at, list)| (*at, list.iter().map(fix).collect())),
             });
+            if matches!(decl, Decl::GridRows(_)) {
+                s.flex.rows = fixed;
+            } else {
+                s.flex.columns = fixed;
+            }
         }
         Decl::GridColumn(p) => s.flex.column = *p,
+        Decl::GridRow(p) => s.flex.row = *p,
+        Decl::GridAreas(a) => s.flex.areas = a.clone(),
+        Decl::GridArea(a) => s.flex.area = a.clone(),
         Decl::Inherit(name) => inherit_one(s, parent, name),
     }
 }

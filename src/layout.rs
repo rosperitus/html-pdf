@@ -4599,6 +4599,40 @@ mod tests {
     }
 
     #[test]
+    fn grid_areas_and_rows() {
+        let l = lay(
+            &format!(
+                "{BODY}<div style='display: grid; grid-template-columns: 50pt 1fr; grid-template-rows: 30pt auto 40pt;\
+                   grid-template-areas: \"h h\" \"s m\" \"f f\"'>\
+                 <div style='grid-area: f'>foot</div><div style='grid-area: m'>main</div>\
+                 <div style='grid-area: h'>head</div><div style='grid-area: s'>side</div></div>\
+                 <div style='display: grid; grid-template-columns: repeat(3, 1fr)'>\
+                 <div style='grid-row: 2; grid-column: 3'>x</div><div>a</div><div style='grid-column: 2 / 4'>b</div><div>c</div></div>\
+                 <div style='display: grid; grid-template-areas: \"a b\" \"a c\"; grid-template-rows: 10pt'><div style='grid-area: x'>bad</div></div>"
+            ),
+            300.0,
+        );
+        let t = texts(&l);
+        let at = |s: &str| t.iter().find(|t| t.2 == s).map(|t| (t.0, t.1)).unwrap();
+        let (head, side, main, foot) = (at("head"), at("side"), at("main"), at("foot"));
+        assert_eq!(
+            (head.0, side.0, main.0, foot.0),
+            (0.0, 0.0, 50.0, 0.0),
+            "{t:?}"
+        );
+        // The 30pt first row, then the content row, then the footer.
+        assert!(
+            (side.1 - head.1 - 30.0).abs() < 0.01 && side.1 == main.1 && foot.1 > side.1,
+            "{t:?}"
+        );
+        // x sits in row 2, column 3; c fills row 2 from the start.
+        let (a, b, c, x) = (at("a"), at("b"), at("c"), at("x"));
+        assert_eq!((a.0, b.0, c.0, x.0), (0.0, 100.0, 0.0, 200.0), "{t:?}");
+        assert!(a.1 == b.1 && c.1 == x.1 && c.1 > a.1, "{t:?}");
+        assert!(t.iter().any(|t| t.2 == "bad"));
+    }
+
+    #[test]
     fn picture_sources() {
         let size = |html: &str| {
             with_images(&format!("{BODY}{html}"), 1000.0, f32::INFINITY)

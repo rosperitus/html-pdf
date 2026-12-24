@@ -554,6 +554,12 @@ pub enum Decl {
     RowGap(Length),
     ColumnGap(Length),
     GridColumns(Rc<GridTemplate>),
+    GridRows(Rc<GridTemplate>),
+    GridRow(GridPlacement),
+    /// `grid-template-areas`: the names of each row's cells.
+    GridAreas(Option<GridAreas>),
+    /// `grid-area` with a name.
+    GridArea(Option<Rc<str>>),
     GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
@@ -639,6 +645,9 @@ pub struct GridTemplate {
     /// `repeat(auto-fill | auto-fit, ...)`: where it goes in `tracks` and one repetition.
     pub auto_repeat: Option<(usize, Vec<Track>)>,
 }
+
+/// Cell names, row by row; every row has as many.
+pub type GridAreas = Rc<[Vec<String>]>;
 
 /// `grid-column`: 1-based lines, negative from the end, or a span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2018,6 +2027,32 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         }
         "grid-template-columns" => one(Decl::GridColumns(Rc::new(grid_template(value)?))),
         "grid-column" => one(Decl::GridColumn(grid_placement(value)?)),
+        "grid-template-rows" => one(Decl::GridRows(Rc::new(grid_template(value)?))),
+        "grid-row" => one(Decl::GridRow(grid_placement(value)?)),
+        "grid-template-areas" => one(Decl::GridAreas(grid_areas(value)?)),
+        "grid-area" => {
+            let parts: Vec<&str> = value.split('/').map(str::trim).collect();
+            match parts.as_slice() {
+                ["auto"] => Some(vec![
+                    Decl::GridArea(None),
+                    Decl::GridRow(GridPlacement::default()),
+                    Decl::GridColumn(GridPlacement::default()),
+                ]),
+                [name] if name.chars().all(is_ident) && name.parse::<i32>().is_err() => {
+                    Some(vec![Decl::GridArea(Some(Rc::from(*name)))])
+                }
+                // Row start, column start, row end, column end.
+                [rs, rest @ ..] if rest.len() <= 3 => {
+                    let at = |i: usize| rest.get(i).copied().unwrap_or("auto");
+                    Some(vec![
+                        Decl::GridArea(None),
+                        Decl::GridRow(grid_placement(&format!("{rs} / {}", at(1)))?),
+                        Decl::GridColumn(grid_placement(&format!("{} / {}", at(0), at(2)))?),
+                    ])
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -2146,6 +2181,37 @@ fn track_size(v: &str) -> Option<TrackSize> {
             l => Some(TrackSize::Len(l)),
         },
     }
+}
+
+/// Most cells `grid-template-areas` may name.
+const MAX_AREA_CELLS: usize = 10_000;
+
+/// `none`, or quoted rows of cell names of equal length; `.` cells are unnamed.
+fn grid_areas(v: &str) -> Option<Option<GridAreas>> {
+    if v.trim() == "none" {
+        return Some(None);
+    }
+    let mut rows = Vec::new();
+    let mut rest = v.trim();
+    while !rest.is_empty() {
+        let q = rest.chars().next()?;
+        if q != '"' && q != '\'' {
+            return None;
+        }
+        let end = rest.get(1..)?.find(q)? + 1;
+        let row: Vec<String> = rest
+            .get(1..end)?
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        rest = rest.get(end + 1..)?.trim_start();
+        rows.push(row);
+    }
+    let cols = rows.first()?.len();
+    let ok = cols > 0
+        && rows.iter().all(|r| r.len() == cols)
+        && rows.len().saturating_mul(cols) <= MAX_AREA_CELLS;
+    ok.then(|| Some(Rc::from(rows)))
 }
 
 fn grid_placement(v: &str) -> Option<GridPlacement> {

@@ -270,7 +270,10 @@ draw opaque, and radial gradients are not supported.
 `flex-grow/shrink/basis`, `flex-flow`, `justify-content`, `align-items`, `align-self`, `order`,
 `gap`, and `auto` margins that push items apart. Grids: `grid-template-columns` with lengths,
 `%`, `fr`, `auto`, `minmax()` and `repeat()` including `auto-fill`/`auto-fit`, `gap`, and
-`grid-column` with line numbers or `span`; rows are placed automatically. Each item lays out
+`grid-column` and `grid-row` with line numbers or `span`, `grid-template-areas` with `grid-area`
+names or lines, and `grid-template-rows` whose lengths are row minimums (`fr` rows act as
+`auto`). Items without a row fill free cells row by row. An item spanning rows sits in its
+first row and leaves the cells below it empty. Each item lays out
 in its own column, so a tall item breaks across pages line by line and a short one is stretched
 to the height of its line. Flex columns (`column`, `column-reverse`) stack items in the page
 flow with `gap`, uncollapsed margins and `align-items`/`align-self` across; items do not grow
