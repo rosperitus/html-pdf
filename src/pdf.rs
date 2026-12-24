@@ -12,6 +12,7 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use crate::css::Color;
 use crate::font::{Font, KernCache};
 use crate::image::Image;
+use crate::layout::Fill;
 use crate::subset;
 
 pub struct Document<'f> {
@@ -21,7 +22,62 @@ pub struct Document<'f> {
     outline: Vec<Bookmark>,
     /// Alpha values used; each becomes an ExtGState `/GA<alpha>`.
     alphas: BTreeSet<u8>,
+    /// Image background tiles, `/P<n>`: image and pattern matrix.
+    patterns: Vec<(usize, [f32; 6])>,
+    /// Gradient shading dictionaries, `/Sh<n>`.
+    shadings: Vec<String>,
+    /// Document information: `/Title`, `/Author` and the like.
+    pub info: Vec<(&'static str, String)>,
+    /// Natural language of the text, as in `<html lang>`.
+    pub lang: Option<String>,
+    /// Files embedded in the document (§7.11.4).
+    pub attachments: Vec<Attachment>,
+    /// Passwords and permission bits, when the document is encrypted.
+    encryption: Option<(String, String, u32)>,
+    /// Writes PDF/A-2b, or PDF/A-3b with attachments: metadata, an sRGB
+    /// output intent and the file identifier.
+    pub pdfa: bool,
+    /// Writes a tagged PDF: content in marked sequences, [`Document::structure`].
+    pub tagged: bool,
+    /// The structure tree of a tagged document.
+    pub structure: Vec<StructElem>,
     kerns: KernCache,
+}
+
+/// Closes the open marked-content sequence.
+fn close_mark(page: &mut Page) {
+    if page.open.take().is_some() {
+        page.content.push_str("EMC\n");
+    }
+}
+
+/// An element of the logical structure (ISO 32000-1 §14.7).
+pub struct StructElem {
+    /// Standard structure type, such as `P` or `H1`.
+    pub kind: &'static str,
+    /// Index of the parent element; `None` under the structure tree root.
+    pub parent: Option<usize>,
+    pub kids: Vec<Kid>,
+    /// Alternate description, for figures.
+    pub alt: Option<String>,
+    pub lang: Option<String>,
+    /// Table attributes of a cell, `/O /Table` entries such as `/ColSpan 2`.
+    pub table: Option<String>,
+}
+
+pub enum Kid {
+    Elem(usize),
+    /// Marked content: page index and MCID.
+    Content(usize, usize),
+    /// A link annotation, by its index in [`Document::link_owners`].
+    Link(usize),
+}
+
+/// A file embedded in the PDF.
+pub struct Attachment {
+    pub name: String,
+    pub description: Option<String>,
+    pub data: Vec<u8>,
 }
 
 /// Where a link goes.
@@ -53,8 +109,13 @@ struct Page {
     fill: Option<Color>,
     /// Current fill and stroke alpha.
     alpha: u8,
-    /// Link rectangles in PDF space: x0, y0, x1, y1.
-    links: Vec<([f32; 4], Target)>,
+    /// Link rectangles in PDF space: x0, y0, x1, y1, with the structure
+    /// owner of each.
+    links: Vec<([f32; 4], Target, Option<usize>)>,
+    /// Owner of each marked-content sequence, indexed by MCID.
+    marks: Vec<usize>,
+    /// The open marked-content sequence: `Some(None)` an artifact.
+    open: Option<Option<usize>>,
     /// Fill and alpha saved by each open clip's `q`, restored by its `Q`.
     saved: Vec<(Option<Color>, u8)>,
 }
@@ -101,6 +162,15 @@ impl<'f> Document<'f> {
             pages: Vec::new(),
             outline: Vec::new(),
             alphas: BTreeSet::new(),
+            patterns: Vec::new(),
+            shadings: Vec::new(),
+            info: Vec::new(),
+            lang: None,
+            attachments: Vec::new(),
+            encryption: None,
+            pdfa: false,
+            tagged: false,
+            structure: Vec::new(),
             kerns: KernCache::new(),
         }
     }
@@ -115,14 +185,54 @@ impl<'f> Document<'f> {
             alpha: 255,
             links: Vec::new(),
             saved: Vec::new(),
+            marks: Vec::new(),
+            open: None,
         });
     }
 
-    /// Clips what follows, until [`Document::unclip`], to a rounded rectangle.
-    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) {
+    /// In a tagged document, puts what is drawn next into marked content
+    /// owned by `owner`, an opaque id that [`Kid::Content`] refers back to
+    /// through [`Document::marks`]; `None` marks it as an artifact.
+    pub fn mark(&mut self, owner: Option<usize>) {
+        if !self.tagged {
+            return;
+        }
         let Some(page) = self.pages.last_mut() else {
             return;
         };
+        if page.open == Some(owner) {
+            return;
+        }
+        close_mark(page);
+        match owner {
+            Some(o) => {
+                let _ = writeln!(page.content, "/Span << /MCID {} >> BDC", page.marks.len());
+                page.marks.push(o);
+            }
+            None => page.content.push_str("/Artifact BMC\n"),
+        }
+        page.open = Some(owner);
+    }
+
+    /// Owners of each page's marked-content sequences, by MCID.
+    pub fn marks(&self) -> Vec<&[usize]> {
+        self.pages.iter().map(|p| p.marks.as_slice()).collect()
+    }
+
+    /// Owners of the links, in page order.
+    pub fn link_owners(&self) -> Vec<Option<usize>> {
+        self.pages
+            .iter()
+            .flat_map(|p| p.links.iter().map(|l| l.2))
+            .collect()
+    }
+
+    /// Clips what follows, until [`Document::unclip`], to a rounded rectangle.
+    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, radii: crate::layout::Radii) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        close_mark(page);
         page.saved.push((page.fill, page.alpha));
         page.content.push_str("q ");
         let height = page.height;
@@ -136,6 +246,7 @@ impl<'f> Document<'f> {
             return;
         };
         if let Some((fill, alpha)) = page.saved.pop() {
+            close_mark(page);
             page.content.push_str("Q\n");
             (page.fill, page.alpha) = (fill, alpha);
         }
@@ -183,10 +294,15 @@ impl<'f> Document<'f> {
                     let _ = write!(page.content, "> {} <", num(-kern));
                 }
             }
-            for shift in [12, 8, 4, 0] {
-                page.content.push(char::from(
-                    b"0123456789ABCDEF"[usize::from(gid >> shift & 0xF)],
-                ));
+            if gid == 0 && self.pdfa {
+                // PDF/A forbids showing .notdef: its advance stays as a gap.
+                let _ = write!(page.content, "> {} <", num(-f.font.advance(0)));
+            } else {
+                for shift in [12, 8, 4, 0] {
+                    page.content.push(char::from(
+                        b"0123456789ABCDEF"[usize::from(gid >> shift & 0xF)],
+                    ));
+                }
             }
             if c == ' ' && adjust != "0" {
                 let _ = write!(page.content, "> {adjust} <");
@@ -209,7 +325,7 @@ impl<'f> Document<'f> {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: crate::layout::Radii,
         color: Color,
         ring: Option<[f32; 4]>,
     ) {
@@ -223,13 +339,7 @@ impl<'f> Document<'f> {
             Some([t, r, b, l]) => {
                 let (iw, ih) = (w - l - r, h - t - b);
                 if iw > 0.0 && ih > 0.0 {
-                    let [tl, tr, br, bl] = radii;
-                    let inner = [
-                        (tl - t.max(l)).max(0.0),
-                        (tr - t.max(r)).max(0.0),
-                        (br - b.max(r)).max(0.0),
-                        (bl - b.max(l)).max(0.0),
-                    ];
+                    let inner = crate::layout::inner_radii(radii, [t, r, b, l]);
                     rounded_path(&mut page.content, height, x + l, y + t, iw, ih, inner);
                 }
                 "f*"
@@ -300,10 +410,13 @@ impl<'f> Document<'f> {
     }
 
     /// Makes the rectangle given by its top-left corner on the last page a link.
-    pub fn link(&mut self, x: f32, y: f32, w: f32, h: f32, target: Target) {
+    /// Adds a link; `owner` places it in the structure as [`Kid::Link`] does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn link(&mut self, x: f32, y: f32, w: f32, h: f32, target: Target, owner: Option<usize>) {
         if let Some(page) = self.pages.last_mut() {
             let bottom = page.height - y - h;
-            page.links.push(([x, bottom, x + w, bottom + h], target));
+            page.links
+                .push(([x, bottom, x + w, bottom + h], target, owner));
         }
     }
 
@@ -335,7 +448,7 @@ impl<'f> Document<'f> {
         w: f32,
         h: f32,
         index: usize,
-        radii: [f32; 4],
+        radii: crate::layout::Radii,
         alpha: u8,
     ) {
         let Some(page) = self.pages.last_mut() else {
@@ -347,7 +460,7 @@ impl<'f> Document<'f> {
             if alpha != page.alpha {
                 set_alpha(&mut page.content, alpha, &mut self.alphas);
             }
-            if radii.iter().any(|&r| r > 0.0) {
+            if radii.iter().flatten().any(|&r| r > 0.0) {
                 let height = page.height;
                 rounded_path(&mut page.content, height, x, y, w, h, radii);
                 page.content.push_str("W n ");
@@ -363,8 +476,95 @@ impl<'f> Document<'f> {
         }
     }
 
-    pub fn finish(self) -> Vec<u8> {
+    /// Paints a `background-image` inside the rounded rectangle `x, y, w, h`.
+    pub fn background(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radii: crate::layout::Radii,
+        fill: &Fill,
+        alpha: u8,
+    ) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        let ph = page.height;
+        let paint = match fill {
+            Fill::Image {
+                image,
+                tile: [tx, ty, tw, th],
+                repeat,
+            } => {
+                // The box, narrowed to the tile along an axis that does not repeat.
+                let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+                if !repeat[0] {
+                    (x0, x1) = (x0.max(*tx), x1.min(tx + tw));
+                }
+                if !repeat[1] {
+                    (y0, y1) = (y0.max(*ty), y1.min(ty + th));
+                }
+                if *image >= self.images.len() || x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                let n = self.patterns.len();
+                self.patterns
+                    .push((*image, [*tw, 0.0, 0.0, *th, *tx, ph - ty - th]));
+                format!(
+                    "/Pattern cs /P{n} scn {} {} {} {} re f",
+                    num(x0),
+                    num(ph - y1),
+                    num(x1 - x0),
+                    num(y1 - y0)
+                )
+            }
+            Fill::Linear { line, stops } => {
+                let n = self.shadings.len();
+                let [x0, y0, x1, y1] = *line;
+                self.shadings.push(format!(
+                    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [{} {} {} {}] /Domain [0 100] /Extend [true true] /Function {} >>",
+                    num(x0),
+                    num(ph - y0),
+                    num(x1),
+                    num(ph - y1),
+                    gradient_function(stops)
+                ));
+                format!("/Sh{n} sh")
+            }
+        };
+        page.content.push_str("q ");
+        rounded_path(&mut page.content, ph, x, y, w, h, radii);
+        page.content.push_str("W n ");
+        if alpha != page.alpha {
+            set_alpha(&mut page.content, alpha, &mut self.alphas);
+        }
+        let _ = writeln!(page.content, "{paint} Q");
+    }
+
+    /// Protects the document with passwords `user` and `owner`, allowing `permissions`.
+    pub fn encrypt(&mut self, user: &str, owner: &str, permissions: u32) {
+        self.encryption = Some((user.to_owned(), owner.to_owned(), permissions));
+    }
+
+    pub fn finish(mut self) -> Vec<u8> {
+        for page in &mut self.pages {
+            close_mark(page);
+        }
         let mut w = Writer::default();
+        // The file identifier: a digest of the content, the same for the same document.
+        let id = (self.encryption.is_some() || self.pdfa).then(|| {
+            let mut all = Vec::new();
+            for p in &self.pages {
+                all.extend_from_slice(p.content.as_bytes());
+            }
+            for (k, v) in &self.info {
+                all.extend_from_slice(k.as_bytes());
+                all.extend_from_slice(v.as_bytes());
+            }
+            crate::crypt::md5(&all)
+        });
+        if let (Some((user, owner, p)), Some(id)) = (&self.encryption, &id) {
+            w.security = Some(crate::crypt::Security::new(user, owner, *p, id));
+        }
+        w.file_id = id;
         w.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
 
         // Fixed object numbers: 1 catalog, 2 page tree, 3 shared resources,
@@ -376,6 +576,8 @@ impl<'f> Document<'f> {
         let page_id = |i: usize| page_base + 2 * i;
         let link_base = page_id(self.pages.len());
         let outline_root = link_base + self.pages.iter().map(|p| p.links.len()).sum::<usize>();
+        // After the outline entries: patterns, the info dictionary, then two per attachment.
+        let attach_base = outline_root + 1 + self.outline.len() + self.patterns.len() + 1;
         // `[page /XYZ left top zoom]`; null keeps the viewer's current value.
         let dest = |page: usize, y: f32| {
             self.pages.get(page).map(|p| {
@@ -387,16 +589,73 @@ impl<'f> Document<'f> {
             })
         };
 
-        if self.outline.is_empty() {
-            w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-        } else {
-            w.obj(
-                1,
-                &format!(
-                    "<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"
-                ),
+        let mut catalog = String::from("<< /Type /Catalog /Pages 2 0 R");
+        if !self.outline.is_empty() {
+            let _ = write!(
+                catalog,
+                " /Outlines {outline_root} 0 R /PageMode /UseOutlines"
             );
         }
+        if let Some(lang) = &self.lang {
+            let _ = write!(catalog, " /Lang {}", text_string(lang));
+        }
+        if self.tagged || self.info.iter().any(|(k, _)| *k == "Title") {
+            catalog.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+        }
+        // PDF/A: the metadata stream and the output profile, after the attachments.
+        let pdfa_base = attach_base + 2 * self.attachments.len();
+        if self.tagged && !self.pdfa {
+            let _ = write!(catalog, " /Metadata {pdfa_base} 0 R");
+        }
+        if self.pdfa {
+            let _ = write!(
+                catalog,
+                " /Metadata {pdfa_base} 0 R /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFA1 \
+                 /OutputConditionIdentifier (sRGB IEC61966-2.1) /Info (sRGB IEC61966-2.1) /DestOutputProfile {} 0 R >>]",
+                pdfa_base + 1
+            );
+            if !self.attachments.is_empty() {
+                let refs: String = (0..self.attachments.len())
+                    .map(|i| format!("{} 0 R ", attach_base + 2 * i))
+                    .collect();
+                let _ = write!(catalog, " /AF [{refs}]");
+            }
+        }
+        // The structure tree, after the PDF/A objects: its root, the parent
+        // tree, then the elements.
+        let struct_base = pdfa_base + 2;
+        if self.tagged {
+            let _ = write!(
+                catalog,
+                " /MarkInfo << /Marked true >> /StructTreeRoot {struct_base} 0 R"
+            );
+        }
+        // Attachments: a file specification and its stream each.
+        if !self.attachments.is_empty() {
+            let mut order: Vec<usize> = (0..self.attachments.len()).collect();
+            // Name tree keys sort by bytes.
+            order.sort_by(|&a, &b| {
+                let key = |i: usize| self.attachments.get(i).map(|a| utf16(&a.name));
+                key(a).cmp(&key(b))
+            });
+            let names: String = order
+                .iter()
+                .filter_map(|&i| {
+                    let a = self.attachments.get(i)?;
+                    Some(format!(
+                        "{} {} 0 R ",
+                        text_string(&a.name),
+                        attach_base + 2 * i
+                    ))
+                })
+                .collect();
+            let _ = write!(
+                catalog,
+                " /Names << /EmbeddedFiles << /Names [{names}] >> >>"
+            );
+        }
+        catalog.push_str(" >>");
+        w.obj(1, &catalog);
 
         let kids: String = (0..self.pages.len())
             .map(|i| format!("{} 0 R ", page_id(i)))
@@ -416,6 +675,16 @@ impl<'f> Document<'f> {
         let images: String = (0..self.images.len())
             .map(|i| format!("/Im{i} {} 0 R ", image_base + 2 * i))
             .collect();
+        let pattern_base = outline_root + 1 + self.outline.len();
+        let patterns: String = (0..self.patterns.len())
+            .map(|i| format!("/P{i} {} 0 R ", pattern_base + i))
+            .collect();
+        let shadings: String = self
+            .shadings
+            .iter()
+            .enumerate()
+            .map(|(i, d)| format!("/Sh{i} {d} "))
+            .collect();
         let states: String = self
             .alphas
             .iter()
@@ -426,7 +695,19 @@ impl<'f> Document<'f> {
             .collect();
         w.obj(
             3,
-            &format!("<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> >>"),
+            &format!(
+                "<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> {}{}>>",
+                if patterns.is_empty() {
+                    String::new()
+                } else {
+                    format!("/Pattern << {patterns}>> ")
+                },
+                if shadings.is_empty() {
+                    String::new()
+                } else {
+                    format!("/Shading << {shadings}>> ")
+                },
+            ),
         );
 
         // Object numbers of unused fonts stay free in the xref table.
@@ -436,10 +717,14 @@ impl<'f> Document<'f> {
 
         for (i, img) in self.images.iter().enumerate() {
             let id = image_base + 2 * i;
-            let mut dict = format!(
-                "/Type /XObject /Subtype /Image /Width {} /Height {} {}",
-                img.width, img.height, img.dict
-            );
+            let mut dict = if img.form {
+                format!("/Type /XObject /Subtype /Form {}", img.dict)
+            } else {
+                format!(
+                    "/Type /XObject /Subtype /Image /Width {} /Height {} {}",
+                    img.width, img.height, img.dict
+                )
+            };
             if let Some((mask_dict, mask)) = &img.smask {
                 let _ = write!(dict, " /SMask {} 0 R", id + 1);
                 w.raw_stream(
@@ -458,15 +743,31 @@ impl<'f> Document<'f> {
         for (i, page) in self.pages.iter().enumerate() {
             let id = page_id(i);
             let mut annots = String::new();
-            for ([x0, y0, x1, y1], target) in &page.links {
+            for ([x0, y0, x1, y1], target, _) in &page.links {
                 let action = match target {
                     Target::Uri(uri) => format!("/A << /S /URI /URI {} >>", uri_string(uri)),
                     Target::Page(p, y) => format!("/Dest {}", dest(*p, *y).unwrap_or_default()),
                 };
+                // Tagged: the link's place in the structure and a description.
+                let tags = if self.tagged {
+                    let what = match target {
+                        Target::Uri(uri) => uri.clone(),
+                        Target::Page(p, _) => format!("Page {}", p + 1),
+                    };
+                    format!(
+                        " /StructParent {} /Contents {}",
+                        self.pages.len() + link_id - link_base,
+                        text_string(&what)
+                    )
+                } else {
+                    String::new()
+                };
                 w.obj(
                     link_id,
                     &format!(
-                        "<< /Type /Annot /Subtype /Link /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        "<< /Type /Annot /Subtype /Link{}{tags} /Rect [{} {} {} {}] /Border [0 0 0] {action} >>",
+                        // PDF/A wants annotations printed.
+                        if self.pdfa { " /F 4" } else { "" },
                         num(*x0),
                         num(*y0),
                         num(*x1),
@@ -476,11 +777,17 @@ impl<'f> Document<'f> {
                 let _ = write!(annots, "{link_id} 0 R ");
                 link_id += 1;
             }
-            let annots = if annots.is_empty() {
+            let mut annots = if annots.is_empty() {
                 annots
+            } else if self.tagged {
+                // Tab order follows the structure.
+                format!(" /Annots [{annots}] /Tabs /S")
             } else {
                 format!(" /Annots [{annots}]")
             };
+            if self.tagged {
+                let _ = write!(annots, " /StructParents {i}");
+            }
             w.obj(
                 id,
                 &format!(
@@ -497,8 +804,384 @@ impl<'f> Document<'f> {
             write_outline(&mut w, outline_root, &self.outline, dest);
         }
 
-        w.finish()
+        // Each tile is the image in a unit square, scaled and placed by the matrix.
+        for (i, (image, m)) in self.patterns.iter().enumerate() {
+            let m: Vec<String> = m.iter().map(|v| num(*v).to_string()).collect();
+            w.stream(
+                pattern_base + i,
+                &format!(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [{}] /Resources << /XObject << /Im{image} {} 0 R >> >>",
+                    m.join(" "),
+                    image_base + 2 * image
+                ),
+                format!("/Im{image} Do").as_bytes(),
+            );
+        }
+
+        let info = (!self.info.is_empty()).then(|| {
+            let id = pattern_base + self.patterns.len();
+            let mut dict = String::from("<<");
+            for (k, v) in &self.info {
+                let _ = write!(dict, " /{k} {}", text_string(v));
+            }
+            dict.push_str(" /Producer (html_pdf) >>");
+            w.obj(id, &dict);
+            id
+        });
+        for (i, a) in self.attachments.iter().enumerate() {
+            let id = attach_base + 2 * i;
+            let name = text_string(&a.name);
+            let desc = a
+                .description
+                .as_deref()
+                .map(|d| format!(" /Desc {}", text_string(d)))
+                .unwrap_or_default();
+            w.obj(
+                id,
+                &format!(
+                    "<< /Type /Filespec /F {name} /UF {name}{desc}{} /EF << /F {} 0 R /UF {} 0 R >> >>",
+                    if self.pdfa { " /AFRelationship /Unspecified" } else { "" },
+                    id + 1,
+                    id + 1
+                ),
+            );
+            w.stream(
+                id + 1,
+                &format!(
+                    "/Type /EmbeddedFile{} /Params << /Size {} >>",
+                    if self.pdfa {
+                        " /Subtype /application#2Foctet-stream"
+                    } else {
+                        ""
+                    },
+                    a.data.len()
+                ),
+                &a.data,
+            );
+        }
+        if self.tagged {
+            self.write_structure(&mut w, struct_base, &page_id, link_base);
+        }
+        if self.pdfa || self.tagged {
+            let part = if !self.pdfa {
+                None
+            } else if self.attachments.is_empty() {
+                Some(2)
+            } else {
+                Some(3)
+            };
+            let xmp = xmp(&self.info, part, self.tagged);
+            w.raw_stream(pdfa_base, "/Type /Metadata /Subtype /XML", xmp.as_bytes());
+        }
+        if self.pdfa {
+            w.stream(pdfa_base + 1, "/N 3", &srgb_profile());
+        }
+        w.finish(info)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn srgb_profile_header() {
+    let p = srgb_profile();
+    assert_eq!(p.get(..4), Some(&(p.len() as u32).to_be_bytes()[..]));
+    assert_eq!(p.get(36..40), Some(&b"acsp"[..]));
+    assert_eq!(p.get(12..24), Some(&b"mntrRGB XYZ "[..]));
+}
+
+impl Document<'_> {
+    /// Writes the structure tree root at `base`, the parent tree after it,
+    /// then one object per [`StructElem`].
+    fn write_structure(
+        &self,
+        w: &mut Writer,
+        base: usize,
+        page_id: &dyn Fn(usize) -> usize,
+        link_base: usize,
+    ) {
+        let elem_id = |i: usize| base + 2 + i;
+        // The element holding each MCID of each page, and each link.
+        let mut parents: Vec<Vec<Option<usize>>> = self
+            .pages
+            .iter()
+            .map(|p| vec![None; p.marks.len()])
+            .collect();
+        let mut link_parents: Vec<Option<usize>> = vec![None; self.link_owners().len()];
+        for (e, el) in self.structure.iter().enumerate() {
+            for kid in &el.kids {
+                match *kid {
+                    Kid::Content(p, m) => {
+                        if let Some(slot) = parents.get_mut(p).and_then(|v| v.get_mut(m)) {
+                            *slot = Some(e);
+                        }
+                    }
+                    Kid::Link(l) => {
+                        if let Some(slot) = link_parents.get_mut(l) {
+                            *slot = Some(e);
+                        }
+                    }
+                    Kid::Elem(_) => {}
+                }
+            }
+        }
+        let top: String = (0..self.structure.len())
+            .filter(|&i| self.structure.get(i).is_some_and(|e| e.parent.is_none()))
+            .map(|i| format!("{} 0 R ", elem_id(i)))
+            .collect();
+        let next_key = self.pages.len() + link_parents.len();
+        w.obj(
+            base,
+            &format!("<< /Type /StructTreeRoot /K [{top}] /ParentTree {} 0 R /ParentTreeNextKey {next_key} >>", base + 1),
+        );
+        let reference =
+            |e: Option<usize>| e.map_or("null ".to_owned(), |e| format!("{} 0 R ", elem_id(e)));
+        let mut nums = String::new();
+        for (p, mcids) in parents.iter().enumerate() {
+            let refs: String = mcids.iter().map(|&e| reference(e)).collect();
+            let _ = write!(nums, "{p} [{refs}] ");
+        }
+        for (l, &e) in link_parents.iter().enumerate() {
+            let _ = write!(nums, "{} {}", self.pages.len() + l, reference(e));
+        }
+        w.obj(base + 1, &format!("<< /Nums [{nums}] >>"));
+        for (i, el) in self.structure.iter().enumerate() {
+            let parent = el.parent.map_or(base, elem_id);
+            // Marked content on the element's page is a bare MCID.
+            let page = el.kids.iter().find_map(|k| match *k {
+                Kid::Content(p, _) => Some(p),
+                _ => None,
+            });
+            let kids: String = el
+                .kids
+                .iter()
+                .map(|kid| match *kid {
+                    Kid::Elem(e) => format!("{} 0 R ", elem_id(e)),
+                    Kid::Content(p, m) if Some(p) == page => format!("{m} "),
+                    Kid::Content(p, m) => {
+                        format!("<< /Type /MCR /Pg {} 0 R /MCID {m} >> ", page_id(p))
+                    }
+                    Kid::Link(l) => format!("<< /Type /OBJR /Obj {} 0 R >> ", link_base + l),
+                })
+                .collect();
+            let mut dict = format!("<< /S /{} /P {parent} 0 R /K [{kids}]", el.kind);
+            if let Some(p) = page {
+                let _ = write!(dict, " /Pg {} 0 R", page_id(p));
+            }
+            if let Some(alt) = &el.alt {
+                let _ = write!(dict, " /Alt {}", text_string(alt));
+            }
+            if let Some(lang) = &el.lang {
+                let _ = write!(dict, " /Lang {}", text_string(lang));
+            }
+            // Notes need an identifier (ISO 14289-1 §7.9).
+            if el.kind == "Note" {
+                let _ = write!(dict, " /ID (note{i})");
+            }
+            if let Some(table) = &el.table {
+                let _ = write!(dict, " /A << /O /Table {table} >>");
+            }
+            dict.push_str(" >>");
+            w.pack(elem_id(i), dict);
+        }
+    }
+}
+
+/// XMP metadata mirroring the document information (ISO 19005-2 §6.6.2),
+/// with the PDF/A `part` and, for tagged output, PDF/UA-1 identification.
+fn xmp(info: &[(&'static str, String)], part: Option<u8>, ua: bool) -> String {
+    let esc = |s: &str| {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let mut props = String::new();
+    for (k, v) in info {
+        let v = esc(v);
+        let _ = match *k {
+            "Title" => write!(
+                props,
+                "<dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt></dc:title>"
+            ),
+            "Author" => write!(
+                props,
+                "<dc:creator><rdf:Seq><rdf:li>{v}</rdf:li></rdf:Seq></dc:creator>"
+            ),
+            "Subject" => write!(
+                props,
+                "<dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">{v}</rdf:li></rdf:Alt></dc:description>"
+            ),
+            "Keywords" => write!(props, "<pdf:Keywords>{v}</pdf:Keywords>"),
+            "Creator" => write!(props, "<xmp:CreatorTool>{v}</xmp:CreatorTool>"),
+            _ => Ok(()),
+        };
+    }
+    let mut ids = String::new();
+    if let Some(part) = part {
+        let _ = write!(
+            ids,
+            "<pdfaid:part>{part}</pdfaid:part><pdfaid:conformance>B</pdfaid:conformance>"
+        );
+    }
+    if ua {
+        ids.push_str("<pdfuaid:part>1</pdfuaid:part>");
+    }
+    // PDF/A accepts only the schemas it knows of, or those described here.
+    let extension = if ua && part.is_some() {
+        "<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" \
+         xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">\
+         <pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">\
+         <pdfaSchema:schema>PDF/UA Universal Accessibility Schema</pdfaSchema:schema>\
+         <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>\
+         <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix><pdfaSchema:property><rdf:Seq><rdf:li rdf:parseType=\"Resource\">\
+         <pdfaProperty:name>part</pdfaProperty:name><pdfaProperty:valueType>Integer</pdfaProperty:valueType>\
+         <pdfaProperty:category>internal</pdfaProperty:category>\
+         <pdfaProperty:description>Part of ISO 14289 followed</pdfaProperty:description>\
+         </rdf:li></rdf:Seq></pdfaSchema:property></rdf:li></rdf:Bag></pdfaExtension:schemas></rdf:Description>"
+    } else {
+        ""
+    };
+    format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+         <x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" xmlns:xmp=\"http://ns.adobe.com/xap/1.0/\" \
+         xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
+         {ids}<pdf:Producer>html_pdf</pdf:Producer>{props}</rdf:Description>{extension}</rdf:RDF></x:xmpmeta>\n\
+         <?xpacket end=\"w\"?>"
+    )
+}
+
+/// A minimal ICC v2 display profile for sRGB: D50-adapted primaries and
+/// the sRGB tone curve as a 1024-entry table (IEC 61966-2-1).
+fn srgb_profile() -> Vec<u8> {
+    let fixed = |v: f64| ((v * 65536.0).round() as i32).to_be_bytes();
+    let xyz =
+        |x: f64, y: f64, z: f64| [&b"XYZ \0\0\0\0"[..], &fixed(x), &fixed(y), &fixed(z)].concat();
+    let mut desc = b"desc\0\0\0\0".to_vec();
+    let name = b"sRGB IEC61966-2.1\0";
+    desc.extend_from_slice(&(name.len() as u32).to_be_bytes());
+    desc.extend_from_slice(name);
+    // No Unicode or ScriptCode descriptions.
+    desc.extend_from_slice(&[0; 4 + 4 + 2 + 1 + 67]);
+    let mut curve = b"curv\0\0\0\0".to_vec();
+    curve.extend_from_slice(&1024u32.to_be_bytes());
+    for i in 0..1024 {
+        let v = f64::from(i) / 1023.0;
+        let lin = if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        };
+        curve.extend_from_slice(&((lin * 65535.0).round() as u16).to_be_bytes());
+    }
+    let tags: [(&[u8; 4], Vec<u8>); 7] = [
+        (b"desc", desc),
+        (b"cprt", b"text\0\0\0\0No copyright, use freely\0".to_vec()),
+        (b"wtpt", xyz(0.9642, 1.0, 0.8249)),
+        (b"rXYZ", xyz(0.436_074_7, 0.222_504_5, 0.013_932_2)),
+        (b"gXYZ", xyz(0.385_064_9, 0.716_878_6, 0.097_104_5)),
+        (b"bXYZ", xyz(0.143_080_4, 0.060_616_9, 0.714_173_3)),
+        (b"rTRC", curve),
+    ];
+    // The three tone curves share one table.
+    let count = tags.len() + 2;
+    let mut table = (count as u32).to_be_bytes().to_vec();
+    let mut data = Vec::new();
+    let mut offset = 128 + 4 + 12 * count;
+    let mut trc = 0;
+    for (sig, body) in &tags {
+        table.extend_from_slice(*sig);
+        table.extend_from_slice(&(offset as u32).to_be_bytes());
+        table.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        trc = offset;
+        data.extend_from_slice(body);
+        offset += body.len();
+        while data.len() % 4 != 0 {
+            data.push(0);
+            offset += 1;
+        }
+    }
+    let trc_len = tags.last().map_or(0, |t| t.1.len());
+    for sig in [b"gTRC", b"bTRC"] {
+        table.extend_from_slice(sig);
+        table.extend_from_slice(&(trc as u32).to_be_bytes());
+        table.extend_from_slice(&(trc_len as u32).to_be_bytes());
+    }
+    let size = 128 + table.len() + data.len();
+    let mut header = Vec::with_capacity(size);
+    header.extend_from_slice(&(size as u32).to_be_bytes());
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&[2, 0x10, 0, 0]);
+    header.extend_from_slice(b"mntrRGB XYZ ");
+    // Creation date: 2026-01-01.
+    for v in [2026u16, 1, 1, 0, 0, 0] {
+        header.extend_from_slice(&v.to_be_bytes());
+    }
+    header.extend_from_slice(b"acsp");
+    header.extend_from_slice(&[0; 24]);
+    header.extend_from_slice(&[0; 4]);
+    header.extend_from_slice(&[&fixed(0.9642)[..], &fixed(1.0), &fixed(0.8249)].concat());
+    header.resize(128, 0);
+    [header, table, data].concat()
+}
+
+/// A function over 0..100 through the gradient `stops` (positions 0..1):
+/// a stitching of linear pieces, one per pair of stops apart.
+fn gradient_function(stops: &[(f32, Color)]) -> String {
+    let rgb = |c: Color| {
+        let ch = |v: u8| num(f32::from(v) / 255.0);
+        format!("[{} {} {}]", ch(c.r), ch(c.g), ch(c.b))
+    };
+    let mut points: Vec<(f32, Color)> = stops
+        .iter()
+        .map(|&(t, c)| ((t * 100.0).clamp(0.0, 100.0), c))
+        .collect();
+    let (Some(&(t0, c0)), Some(&(t1, c1))) = (points.first(), points.last()) else {
+        return format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 {0} /C1 {0} /N 1 >>",
+            rgb(Color::BLACK)
+        );
+    };
+    if t0 > 0.0 {
+        points.insert(0, (0.0, c0));
+    }
+    if t1 < 100.0 {
+        points.push((100.0, c1));
+    }
+    let pieces: Vec<(f32, Color, Color)> = points
+        .windows(2)
+        .filter_map(|p| match p {
+            [(a, ca), (b, cb)] if b - a >= 0.01 => Some((*a, *ca, *cb)),
+            _ => None,
+        })
+        .collect();
+    if pieces.is_empty() {
+        return format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 {0} /C1 {0} /N 1 >>",
+            rgb(c1)
+        );
+    }
+    let functions: String = pieces
+        .iter()
+        .map(|(_, a, b)| {
+            format!(
+                "<< /FunctionType 2 /Domain [0 1] /C0 {} /C1 {} /N 1 >> ",
+                rgb(*a),
+                rgb(*b)
+            )
+        })
+        .collect();
+    let bounds: Vec<String> = pieces
+        .iter()
+        .skip(1)
+        .map(|p| num(p.0).to_string())
+        .collect();
+    let encode = "0 1 ".repeat(pieces.len());
+    format!(
+        "<< /FunctionType 3 /Domain [0 100] /Functions [{functions}] /Bounds [{}] /Encode [{}] >>",
+        bounds.join(" "),
+        encode.trim_end()
+    )
 }
 
 fn set_alpha(content: &mut String, a: u8, alphas: &mut BTreeSet<u8>) {
@@ -577,10 +1260,18 @@ fn write_outline(
 /// UTF-16BE hex string with a byte order mark (§7.9.2.2).
 /// Appends a closed rounded-rectangle subpath; `y` grows down from the top
 /// of a page `page_h` tall. Corners are cubic Béziers.
-fn rounded_path(out: &mut String, page_h: f32, x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) {
-    // Control point distance for a quarter circle.
+fn rounded_path(
+    out: &mut String,
+    page_h: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: crate::layout::Radii,
+) {
+    // Control point distance for a quarter circle, or ellipse.
     const K: f32 = 0.552_284_8;
-    let [tl, tr, br, bl] = r;
+    let [[tlx, tly], [trx, try_], [brx, bry], [blx, bly]] = r;
     let p = |x: f32, y: f32| format!("{} {}", num(x), num(page_h - y));
     // A corner from `a` to `b` around the box corner `c`.
     let corner = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
@@ -589,16 +1280,26 @@ fn rounded_path(out: &mut String, page_h: f32, x: f32, y: f32, w: f32, h: f32, r
         format!("{} {} {} c ", p(c1.0, c1.1), p(c2.0, c2.1), p(b.0, b.1))
     };
     let (r, b) = (x + w, y + h);
-    out.push_str(&format!("{} m ", p(x + tl, y)));
-    out.push_str(&format!("{} l ", p(r - tr, y)));
-    out.push_str(&corner((r - tr, y), (r, y + tr), (r, y)));
-    out.push_str(&format!("{} l ", p(r, b - br)));
-    out.push_str(&corner((r, b - br), (r - br, b), (r, b)));
-    out.push_str(&format!("{} l ", p(x + bl, b)));
-    out.push_str(&corner((x + bl, b), (x, b - bl), (x, b)));
-    out.push_str(&format!("{} l ", p(x, y + tl)));
-    out.push_str(&corner((x, y + tl), (x + tl, y), (x, y)));
+    out.push_str(&format!("{} m ", p(x + tlx, y)));
+    out.push_str(&format!("{} l ", p(r - trx, y)));
+    out.push_str(&corner((r - trx, y), (r, y + try_), (r, y)));
+    out.push_str(&format!("{} l ", p(r, b - bry)));
+    out.push_str(&corner((r, b - bry), (r - brx, b), (r, b)));
+    out.push_str(&format!("{} l ", p(x + blx, b)));
+    out.push_str(&corner((x + blx, b), (x, b - bly), (x, b)));
+    out.push_str(&format!("{} l ", p(x, y + tly)));
+    out.push_str(&corner((x, y + tly), (x + tlx, y), (x, y)));
     out.push_str("h ");
+}
+
+/// UTF-16 code units of `s`, the order of name tree keys written by [`text_string`].
+fn utf16(s: &str) -> Vec<u16> {
+    s.encode_utf16().collect()
+}
+
+#[cfg(test)]
+pub fn text_string_for_test(s: &str) -> String {
+    text_string(s)
 }
 
 fn text_string(s: &str) -> String {
@@ -787,6 +1488,12 @@ struct Writer {
     out: Vec<u8>,
     /// Byte offset of each object; index is object number - 1.
     offsets: Vec<usize>,
+    /// Encryption keys, when encrypting.
+    security: Option<crate::crypt::Security>,
+    /// The file identifier, for encryption and PDF/A.
+    file_id: Option<[u8; 16]>,
+    /// Objects to compress together in object streams: number and body.
+    packed: Vec<(usize, String)>,
 }
 
 impl Writer {
@@ -799,15 +1506,40 @@ impl Writer {
             .extend_from_slice(format!("{id} 0 obj\n").as_bytes());
     }
 
+    /// An object stored in a compressed object stream (§7.5.7); its strings
+    /// are encrypted with the stream.
+    fn pack(&mut self, id: usize, body: String) {
+        if self.offsets.len() < id {
+            self.offsets.resize(id, 0);
+        }
+        self.packed.push((id, body));
+    }
+
     fn obj(&mut self, id: usize, body: &str) {
+        let body = match &self.security {
+            Some(sec) => crate::crypt::encrypt_strings(sec, id, body),
+            None => body.to_owned(),
+        };
         self.start(id);
         self.out.extend_from_slice(body.as_bytes());
         self.out.extend_from_slice(b"\nendobj\n");
     }
 
+    /// Stream data and dictionary entries as written: encrypted when encrypting.
+    fn sealed(&self, id: usize, dict: &str, data: Vec<u8>) -> (String, Vec<u8>) {
+        match &self.security {
+            Some(sec) => (
+                crate::crypt::encrypt_strings(sec, id, dict),
+                // Strings in the dictionary take the first numbers; the data its own.
+                sec.encrypt(id, usize::MAX, &data),
+            ),
+            None => (dict.to_owned(), data),
+        }
+    }
+
     /// Flate-compressed stream; `extra` goes into its dictionary.
     fn stream(&mut self, id: usize, extra: &str, data: &[u8]) {
-        let data = compress_to_vec_zlib(data, 6);
+        let (extra, data) = self.sealed(id, extra, compress_to_vec_zlib(data, 6));
         self.start(id);
         self.out.extend_from_slice(
             format!(
@@ -822,6 +1554,8 @@ impl Writer {
 
     /// Stream whose data is already encoded as `dict` says.
     fn raw_stream(&mut self, id: usize, dict: &str, data: &[u8]) {
+        let (dict, data) = self.sealed(id, dict, data.to_vec());
+        let data = data.as_slice();
         self.start(id);
         self.out
             .extend_from_slice(format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes());
@@ -829,7 +1563,23 @@ impl Writer {
         self.out.extend_from_slice(b"\nendstream\nendobj\n");
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(mut self, info: Option<usize>) -> Vec<u8> {
+        // The encryption dictionary goes last, unencrypted itself.
+        let mut info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
+        if let Some(dict) = self.security.as_ref().map(crate::crypt::Security::dict) {
+            let n = self.offsets.len() + 1;
+            self.start(n);
+            self.out.extend_from_slice(dict.as_bytes());
+            self.out.extend_from_slice(b"\nendobj\n");
+            let _ = write!(info, " /Encrypt {n} 0 R");
+        }
+        if let Some(id) = self.file_id {
+            let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+            let _ = write!(info, " /ID [<{hex}> <{hex}>]");
+        }
+        if !self.packed.is_empty() {
+            return self.finish_packed(&info);
+        }
         let xref = self.out.len();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);
         for off in &self.offsets {
@@ -842,10 +1592,69 @@ impl Writer {
         }
         let _ = write!(
             table,
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n",
             self.offsets.len() + 1
         );
         self.out.extend_from_slice(table.as_bytes());
+        self.out
+    }
+
+    /// Writes the packed objects in object streams of up to 200, then a
+    /// cross-reference stream in place of the table (§7.5.8).
+    fn finish_packed(mut self, trailer: &str) -> Vec<u8> {
+        let packed = std::mem::take(&mut self.packed);
+        // Object number to (object stream, index in it).
+        let mut inside = vec![None; self.offsets.len() + 1];
+        for chunk in packed.chunks(200) {
+            let stm = self.offsets.len() + 1;
+            let (mut header, mut body) = (String::new(), String::new());
+            for (i, (id, obj)) in chunk.iter().enumerate() {
+                let _ = write!(header, "{id} {} ", body.len());
+                body.push_str(obj);
+                body.push('\n');
+                if let Some(slot) = inside.get_mut(*id) {
+                    *slot = Some((stm, i));
+                }
+            }
+            let first = header.len();
+            self.stream(
+                stm,
+                &format!("/Type /ObjStm /N {} /First {first}", chunk.len()),
+                (header + &body).as_bytes(),
+            );
+        }
+        let xref_id = self.offsets.len() + 1;
+        let size = xref_id + 1;
+        let mut rows = Vec::with_capacity(size * 7);
+        let mut row = |kind: u8, a: usize, b: usize| {
+            rows.push(kind);
+            rows.extend_from_slice(&u32::try_from(a).unwrap_or(u32::MAX).to_be_bytes());
+            rows.extend_from_slice(&u16::try_from(b).unwrap_or(u16::MAX).to_be_bytes());
+        };
+        row(0, 0, 0xffff);
+        let xref = self.out.len();
+        for id in 1..size {
+            match (inside.get(id).copied().flatten(), self.offsets.get(id - 1)) {
+                (Some((stm, i)), _) => row(2, stm, i),
+                (None, Some(&off)) if off != 0 => row(1, off, 0),
+                // The cross-reference stream itself, written next.
+                _ if id == xref_id => row(1, xref, 0),
+                _ => row(0, 0, 0xffff),
+            }
+        }
+        // Not encrypted: cross-reference streams never are.
+        let data = compress_to_vec_zlib(&rows, 6);
+        self.out.extend_from_slice(
+            format!(
+                "{xref_id} 0 obj\n<< /Type /XRef /Size {size} /W [1 4 2] /Root 1 0 R{trailer} /Length {} /Filter /FlateDecode >>\nstream\n",
+                data.len()
+            )
+            .as_bytes(),
+        );
+        self.out.extend_from_slice(&data);
+        self.out.extend_from_slice(
+            format!("\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n").as_bytes(),
+        );
         self.out
     }
 }
@@ -897,6 +1706,27 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn gradients() {
+        let c = |r| Color {
+            r,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        // Stops inside 0..1 get flat ends; a repeated position makes a hard edge.
+        let f = gradient_function(&[(0.2, c(0)), (0.5, c(255)), (0.5, c(0)), (0.8, c(255))]);
+        assert_eq!(f.matches("/FunctionType 2").count(), 4, "{f}");
+        assert!(f.contains("/Bounds [20 50 80]"), "{f}");
+        assert!(gradient_function(&[(0.3, c(255)), (0.3, c(0))]).contains("/Bounds [30]"));
+        // All stops at the end: one flat piece of the first color.
+        let flat = gradient_function(&[(1.0, c(9)), (1.0, c(0))]);
+        assert!(
+            flat.contains("/Bounds []") && flat.matches("/FunctionType 2").count() == 1,
+            "{flat}"
+        );
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! WebAssembly bindings: `render(html, options)` for Node.js and browsers.
 
-use html_pdf::{Font, Options};
+use html_pdf::{Encryption, Font, Options};
 use js_sys::{Array, ArrayBuffer, Function, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 
@@ -28,6 +28,24 @@ export interface RenderOptions {
    * attribute value as written. Called synchronously: fetch resources beforehand.
    */
   resources?: (src: string) => Bytes | undefined | null;
+  /**
+   * Password protection with AES-128. `userPassword` opens the document (empty: no prompt);
+   * `ownerPassword` lifts the restrictions. Printing, copying and changes are off unless allowed.
+   */
+  /** Writes PDF/A-2b (PDF/A-3b with attachments) for archiving. Not with `encryption`. */
+  pdfa?: boolean;
+  /**
+   * Writes a tagged PDF (PDF/UA-1): headings, lists, tables, figures with their alt text and
+   * links in a structure tree for screen readers. Backgrounds and page-margin boxes are artifacts.
+   */
+  tagged?: boolean;
+  encryption?: {
+    userPassword?: string;
+    ownerPassword?: string;
+    allowPrint?: boolean;
+    allowCopy?: boolean;
+    allowModify?: boolean;
+  };
 }
 
 /** Renders HTML to PDF bytes. Throws if a font cannot be used. */
@@ -108,6 +126,23 @@ pub fn render(html: &str, options: &JsValue) -> Result<Vec<u8>, JsError> {
         opts.resources = Some(Box::new(move |src: &str| {
             bytes(f.call1(&JsValue::NULL, &JsValue::from_str(src)).ok()?)
         }));
+    }
+
+    opts.pdfa = get("pdfa").as_bool().unwrap_or(false);
+    opts.tagged = get("tagged").as_bool().unwrap_or(false);
+    let enc = get("encryption");
+    if enc.is_object() {
+        let field =
+            |key: &str| Reflect::get(&enc, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED);
+        let text = |key: &str| field(key).as_string().unwrap_or_default();
+        let flag = |key: &str| field(key).as_bool().unwrap_or(false);
+        opts.encryption = Some(Encryption {
+            user_password: text("userPassword"),
+            owner_password: text("ownerPassword"),
+            allow_print: flag("allowPrint"),
+            allow_copy: flag("allowCopy"),
+            allow_modify: flag("allowModify"),
+        });
     }
 
     html_pdf::render(html, &opts).map_err(|e| JsError::new(&e.to_string()))

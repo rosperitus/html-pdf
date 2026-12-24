@@ -65,6 +65,23 @@ pub(super) fn distribute(min: &[f32], max: &[f32], avail: f32) -> Vec<f32> {
     } else if avail > smin && smax > smin {
         let t = (avail - smin) / (smax - smin);
         min.iter().zip(max).map(|(a, b)| a + (b - a) * t).collect()
+    } else if smin > avail {
+        // Narrower than its content allows: the widest columns shrink to one
+        // cap and their long words split; narrow columns keep their width.
+        // ponytail: images in shrunk cells overflow them
+        let mut sorted = min.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let mut rest = avail.max(0.0);
+        let mut cap = f32::INFINITY;
+        for (i, m) in sorted.iter().enumerate() {
+            let n = (sorted.len() - i) as f32;
+            if m * n > rest {
+                cap = rest / n;
+                break;
+            }
+            rest -= m;
+        }
+        min.iter().map(|m| m.min(cap)).collect()
     } else {
         min.to_vec()
     }
@@ -206,7 +223,18 @@ impl Ctx<'_> {
                 }
                 Kind::Space => line += a.width,
                 Kind::Word | Kind::Image => {
-                    min = min.max(a.width);
+                    // A word that may break anywhere is as narrow as its widest character.
+                    let narrow = pieces
+                        .get(a.piece)
+                        .filter(|p| a.kind == Kind::Word && self.style(p.node).word_break.is_some())
+                        .and_then(|p| {
+                            let s = self.style(p.node);
+                            let text = p.text.get(a.start..a.end)?;
+                            text.chars()
+                                .map(|c| self.measure(p.font, c.encode_utf8(&mut [0; 4]), s))
+                                .reduce(f32::max)
+                        });
+                    min = min.max(narrow.unwrap_or(a.width));
                     line += a.width;
                 }
             }
@@ -223,7 +251,11 @@ impl Ctx<'_> {
         let (min, max) = if let Size::Pt(w) = s.width {
             let w = if s.border_box { w } else { w + edges };
             (w, w)
-        } else if self.dom.element(id).is_some_and(|e| e.tag == "img") {
+        } else if self
+            .dom
+            .element(id)
+            .is_some_and(|e| e.tag == "img" || e.tag == "svg")
+        {
             let w = self.image_box(id, f32::INFINITY).map_or(0.0, |(_, w, _)| w) + edges;
             (w, w)
         } else if s.display == Display::Table {
@@ -325,7 +357,8 @@ impl Ctx<'_> {
     /// Shrink-to-fit content width of an auto-width table.
     pub(super) fn table_width(&mut self, id: usize, avail: f32) -> f32 {
         let (min, max) = self.table_widths(id);
-        max.min(avail).max(min)
+        // Too wide even at min-content, the table still fits: its words split.
+        max.min(avail).max(min.min(avail))
     }
 
     /// Lays out the rows of table `id` in a content box at `x`, `w` wide.
@@ -592,8 +625,13 @@ impl Ctx<'_> {
                     2 => (l.x, top + cell_h - bb, l.w, bb),
                     _ => (l.x, top, bl, cell_h),
                 };
-                self.items
-                    .push(border(s.border_style[side], x, y, w, h, color));
+                border(
+                    &mut self.items,
+                    s.border_style[side],
+                    side,
+                    (x, y, w, h),
+                    color,
+                );
             }
             let offset = match s.vertical_align {
                 VerticalAlign::Middle => (cell_h - l.h) / 2.0,
@@ -616,7 +654,12 @@ mod tests {
     fn distribution() {
         assert_eq!(distribute(&[10.0, 10.0], &[30.0, 10.0], 80.0), [60.0, 20.0]);
         assert_eq!(distribute(&[10.0, 10.0], &[30.0, 10.0], 30.0), [20.0, 10.0]);
-        assert_eq!(distribute(&[10.0, 10.0], &[30.0, 10.0], 5.0), [10.0, 10.0]);
+        // Too narrow: the widest columns shrink to a common cap.
+        assert_eq!(
+            distribute(&[10.0, 40.0, 60.0], &[10.0, 40.0, 60.0], 70.0),
+            [10.0, 30.0, 30.0]
+        );
+        assert_eq!(distribute(&[10.0, 10.0], &[30.0, 10.0], 5.0), [2.5, 2.5]);
         assert_eq!(distribute(&[0.0, 0.0], &[0.0, 0.0], 10.0), [5.0, 5.0]);
     }
 }

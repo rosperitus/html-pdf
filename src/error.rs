@@ -7,6 +7,8 @@ pub enum Error {
     Font(String),
     /// The document would need more pages than the renderer allows.
     TooManyPages,
+    /// Options that cannot go together.
+    Options(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -14,6 +16,7 @@ impl fmt::Display for Error {
         match self {
             Error::Font(msg) => write!(f, "font: {msg}"),
             Error::TooManyPages => f.write_str("document needs too many pages"),
+            Error::Options(msg) => write!(f, "options: {msg}"),
         }
     }
 }

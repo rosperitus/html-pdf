@@ -31,7 +31,8 @@ pub struct Style {
     pub border_color: [Option<Color>; 4],
     pub border_style: [BorderStyle; 4],
     /// Top-left, top-right, bottom-right, bottom-left.
-    pub border_radius: [Size; 4],
+    /// Horizontal and vertical radius of each corner, from the top left.
+    pub border_radius: [[Size; 2]; 4],
     /// Offset x and y, blur and spread in points, and color.
     pub box_shadow: Option<([f32; 4], Color)>,
     /// Outline width, style, color (`None` is currentcolor) and offset.
@@ -60,6 +61,12 @@ pub struct Style {
     pub border_box: bool,
     pub color: Color,
     pub background: Option<Color>,
+    pub background_image: Option<Rc<css::BgImage>>,
+    /// Lengths in points or percentages.
+    pub background_size: css::BgSize,
+    pub background_position: [Size; 2],
+    /// Across, down.
+    pub background_repeat: [bool; 2],
     pub font_family: Rc<[String]>,
     /// Points.
     pub font_size: f32,
@@ -68,15 +75,35 @@ pub struct Style {
     /// `Len` is always `Length::Pt` after the cascade.
     pub line_height: LineHeight,
     pub text_align: TextAlign,
+    /// `direction: rtl`.
+    pub rtl: bool,
+    /// Characters take the element's direction whatever their own.
+    pub bidi_override: bool,
     pub text_indent: Size,
     pub text_transform: TextTransform,
     /// Points added after each character.
     pub letter_spacing: f32,
+    pub word_spacing: f32,
+    pub z_index: Option<i32>,
+    /// `float: footnote`: moved to the bottom of the page its call is on.
+    pub footnote: bool,
+    /// `column-count` and `column-width` in points.
+    pub columns: (Option<u32>, Option<f32>),
+    /// `column-rule` width, style and color.
+    pub column_rule: (f32, BorderStyle, Option<Color>),
+    /// From `overflow-wrap` and `word-break`: `Some(true)` for `break-all`.
+    pub word_break: Option<bool>,
     pub decoration: Decoration,
+    /// Offsets and colors of `text-shadow` copies, first on top.
+    pub text_shadow: Option<Rc<[(f32, f32, Color)]>>,
     pub white_space: WhiteSpace,
     pub hyphens: Hyphens,
     /// `content` of a `::before`/`::after` box; `None` generates none.
     pub content: Option<Rc<[Content]>>,
+    /// Named page from `page`, inherited as `auto` resolves it.
+    pub page: Option<Rc<str>>,
+    /// `string-set`, for `string()` in margin boxes.
+    pub string_set: Option<crate::css::StringSets>,
     /// `counter-reset`, `counter-set` and `counter-increment`, in that order.
     pub counters: Option<Rc<[CounterList; 3]>>,
     /// Custom properties, inherited, with their own `var()`s resolved.
@@ -87,6 +114,8 @@ pub struct Style {
     pub orphans: u32,
     pub widows: u32,
     pub list_style: ListStyle,
+    /// `list-style-position: inside`: the marker starts the first line.
+    pub list_inside: bool,
     pub vertical_align: VerticalAlign,
     pub border_collapse: bool,
     /// Horizontal and vertical, points.
@@ -111,6 +140,10 @@ pub struct FlexStyle {
     /// Track lengths are `Length::Pt` or `Length::Percent`.
     pub columns: Rc<GridTemplate>,
     pub column: GridPlacement,
+    pub rows: Rc<GridTemplate>,
+    pub row: GridPlacement,
+    pub areas: Option<crate::css::GridAreas>,
+    pub area: Option<Rc<str>>,
 }
 
 impl Default for FlexStyle {
@@ -125,10 +158,14 @@ impl Default for FlexStyle {
             shrink: 1.0,
             basis: Size::Auto,
             order: 0,
-            row_gap: Size::Pt(0.0),
-            column_gap: Size::Pt(0.0),
+            row_gap: Size::Auto,
+            column_gap: Size::Auto,
             columns: Rc::default(),
             column: GridPlacement::default(),
+            rows: Rc::default(),
+            row: GridPlacement::default(),
+            areas: None,
+            area: None,
         }
     }
 }
@@ -137,6 +174,13 @@ impl Default for FlexStyle {
 const INITIAL_FONT_SIZE: f32 = 12.0;
 
 impl Style {
+    pub fn rounded(&self) -> bool {
+        self.border_radius
+            .iter()
+            .flatten()
+            .any(|r| *r != Size::Pt(0.0))
+    }
+
     pub fn initial() -> Style {
         Style {
             display: Display::Inline,
@@ -145,7 +189,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
-            border_radius: [Size::Pt(0.0); 4],
+            border_radius: [[Size::Pt(0.0); 2]; 4],
             box_shadow: None,
             outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
@@ -164,19 +208,34 @@ impl Style {
             border_box: false,
             color: Color::BLACK,
             background: None,
+            background_image: None,
+            background_size: css::BgSize::Fixed(Length::Auto, Length::Auto),
+            background_position: [Size::Percent(0.0); 2],
+            background_repeat: [true; 2],
             font_family: Rc::from(["serif".to_string()]),
             font_size: INITIAL_FONT_SIZE,
             font_weight: 400,
             italic: false,
             line_height: LineHeight::Normal,
-            text_align: TextAlign::Left,
+            text_align: TextAlign::Start,
+            rtl: false,
+            bidi_override: false,
             text_indent: Size::Pt(0.0),
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
+            word_spacing: 0.0,
+            z_index: None,
+            footnote: false,
+            columns: (None, None),
+            column_rule: (2.25, BorderStyle::None, None),
+            word_break: None,
             decoration: Decoration::default(),
+            text_shadow: None,
             white_space: WhiteSpace::Normal,
             hyphens: Hyphens::Manual,
             content: None,
+            page: None,
+            string_set: None,
             counters: None,
             vars: None,
             break_before: Break::Auto,
@@ -185,6 +244,7 @@ impl Style {
             orphans: 2,
             widows: 2,
             list_style: ListStyle::Disc,
+            list_inside: false,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
@@ -201,7 +261,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
-            border_radius: [Size::Pt(0.0); 4],
+            border_radius: [[Size::Pt(0.0); 2]; 4],
             box_shadow: None,
             outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
@@ -219,6 +279,10 @@ impl Style {
             max_height: Size::Auto,
             border_box: false,
             background: None,
+            background_image: None,
+            background_size: css::BgSize::Fixed(Length::Auto, Length::Auto),
+            background_position: [Size::Percent(0.0); 2],
+            background_repeat: [true; 2],
             break_before: Break::Auto,
             break_after: Break::Auto,
             break_inside: Break::Auto,
@@ -226,6 +290,11 @@ impl Style {
             flex: FlexStyle::default(),
             content: None,
             counters: None,
+            string_set: None,
+            z_index: None,
+            footnote: false,
+            columns: (None, None),
+            column_rule: (2.25, BorderStyle::None, None),
             ..parent.clone()
         }
     }
@@ -237,50 +306,486 @@ pub struct Styled {
     pub page: PageRule,
     /// `::before` and `::after` boxes to insert: element, which, style.
     pub pseudos: Vec<(usize, PseudoElement, Style)>,
+    pub font_faces: Vec<css::FontFace>,
 }
 
 /// Adds the `::before` and `::after` boxes of `styled` to `dom` as elements
 /// holding their text, first or last among the children, and their styles
 /// to `styled.styles`.
-pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled) {
-    let pseudos = std::mem::take(&mut styled.pseudos);
+pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
+    form_controls(dom, &mut styled.styles);
+    ruby(dom, &mut styled.styles);
+    footnotes(dom, &mut styled.styles);
+    let (letters, pseudos): (Vec<_>, Vec<_>) = std::mem::take(&mut styled.pseudos)
+        .into_iter()
+        .partition(|p| p.1 == PseudoElement::FirstLetter);
+    for (id, _, style) in letters {
+        first_letter(dom, &mut styled.styles, id, &style);
+    }
     if pseudos.is_empty() {
         return;
     }
-    for (id, which, style, text) in pseudo_texts(dom, &styled.styles, pseudos) {
+    for (id, which, style, parts) in pseudo_texts(dom, &styled.styles, pseudos, targets) {
         let tag = match which {
             PseudoElement::Before => "::before",
             PseudoElement::After => "::after",
+            PseudoElement::Marker => "::marker",
+            PseudoElement::FirstLetter => continue,
         };
-        let el = dom.nodes.len();
-        let mut children = Vec::new();
-        if !text.is_empty() {
-            children.push(el + 1);
-        }
-        dom.nodes.push(Node {
-            parent: Some(id),
-            children,
-            data: NodeData::Element(Element {
-                tag: tag.to_owned(),
-                attrs: Vec::new(),
-            }),
-        });
-        styled.styles.push(style.clone());
-        if !text.is_empty() {
-            dom.nodes.push(Node {
-                parent: Some(el),
-                children: Vec::new(),
-                data: NodeData::Text(text),
-            });
-            styled.styles.push(style);
-        }
-        if let Some(parent) = dom.nodes.get_mut(id) {
-            match which {
-                PseudoElement::Before => parent.children.insert(0, el),
-                PseudoElement::After => parent.children.push(el),
+        // A marker stays out of the flow; layout draws it from this node.
+        let style = if which == PseudoElement::Marker {
+            Style {
+                display: Display::None,
+                ..style
+            }
+        } else {
+            style
+        };
+        let el = push_node(dom, &mut styled.styles, el_data(tag), id, &style);
+        for (text, leader) in parts {
+            if !text.is_empty() {
+                push_node(dom, &mut styled.styles, NodeData::Text(text), el, &style);
+            }
+            if let Some(pattern) = leader {
+                let inline = Style {
+                    display: Display::Inline,
+                    ..style.clone()
+                };
+                let l = push_node(dom, &mut styled.styles, el_data("::leader"), el, &inline);
+                push_node(dom, &mut styled.styles, NodeData::Text(pattern), l, &inline);
             }
         }
+        // push_node put it last; ::before goes first.
+        if which == PseudoElement::Before
+            && let Some(parent) = dom.nodes.get_mut(id)
+            && parent.children.pop() == Some(el)
+        {
+            parent.children.insert(0, el);
+        }
     }
+}
+
+/// Pages of `#id` targets for `target-counter()`, from an earlier layout.
+#[derive(Default)]
+pub struct Targets {
+    /// Element id to page number, from 1.
+    pub pages: HashMap<String, i64>,
+    /// Set when some `content` asked for a target's page.
+    pub used: std::cell::Cell<bool>,
+}
+
+/// What form controls show: the value or placeholder of text inputs, the
+/// label of buttons, the mark of checked boxes, the chosen option of a
+/// `<select>` (HTML §15.5). Their boxes come from the UA sheet.
+/// ponytail: `size`, `cols` and `rows` do not size controls
+fn form_controls(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let rem = styles.get(html::HTML).map_or(12.0, |s| s.font_size);
+    let style_of = |parent: &Style, css: &str| {
+        let mut decls = Vec::new();
+        css::parse_decls(css, &mut decls);
+        let refs: Vec<&Decl> = decls.iter().map(|(d, _)| d).collect();
+        computed(parent, &refs, rem)
+    };
+    for id in 0..dom.nodes.len() {
+        let Some(el) = dom.element(id) else {
+            continue;
+        };
+        let Some(own) = styles
+            .get(id)
+            .filter(|s| s.display != Display::None)
+            .cloned()
+        else {
+            continue;
+        };
+        let attr = |n: &str| el.attr(n).map(str::to_owned);
+        let kind = attr("type").unwrap_or_default().to_ascii_lowercase();
+        let (text, mark) = match el.tag.as_str() {
+            "input" => match kind.as_str() {
+                "checkbox" | "radio" => (None, attr("checked").is_some()),
+                "submit" | "reset" | "button" => {
+                    let default = match kind.as_str() {
+                        "submit" => "Submit",
+                        "reset" => "Reset",
+                        _ => "",
+                    };
+                    (
+                        Some((attr("value").unwrap_or_else(|| default.to_owned()), false)),
+                        false,
+                    )
+                }
+                "image" | "file" | "range" | "color" => {
+                    (Some((attr("alt").unwrap_or_default(), false)), false)
+                }
+                _ => {
+                    let value = attr("value").filter(|v| !v.is_empty());
+                    let shown = match (value, kind.as_str()) {
+                        (Some(v), "password") => Some((v.chars().map(|_| '•').collect(), false)),
+                        (Some(v), _) => Some((v, false)),
+                        (None, _) => attr("placeholder").map(|p| (p, true)),
+                    };
+                    (shown, false)
+                }
+            },
+            "select" => {
+                let options: Vec<usize> = descendants(dom, id)
+                    .into_iter()
+                    .filter(|&o| dom.element(o).is_some_and(|e| e.tag == "option"))
+                    .collect();
+                let chosen = options
+                    .iter()
+                    .copied()
+                    .find(|&o| dom.element(o).is_some_and(|e| e.attr("selected").is_some()))
+                    .or(options.first().copied());
+                let mut label = String::new();
+                if let Some(o) = chosen {
+                    collect_text(dom, o, &mut label);
+                }
+                let label = label.split_whitespace().collect::<Vec<_>>().join(" ");
+                (Some((format!("{label} ▾"), false)), false)
+            }
+            _ => continue,
+        };
+        if let Some((text, placeholder)) = text.filter(|t| !t.0.is_empty()) {
+            let span = style_of(
+                &own,
+                if placeholder {
+                    "display: inline; color: #757575"
+                } else {
+                    "display: inline"
+                },
+            );
+            let el = push_node(dom, styles, el_data("::value"), id, &span);
+            push_node(dom, styles, NodeData::Text(text), el, &span);
+        }
+        if mark {
+            // The content box of the UA's 13px box with 1px borders and 2px padding.
+            let round = if kind == "radio" {
+                "border-radius: 50%;"
+            } else {
+                ""
+            };
+            let check = style_of(
+                &own,
+                &format!("display: block; height: 7px; background-color: #333; {round}"),
+            );
+            push_node(dom, styles, el_data("::check"), id, &check);
+        }
+    }
+}
+
+/// Lays each base of a `<ruby>` and its `<rt>` out as an inline block: the
+/// annotation small and centered above, the base on the line (HTML §4.5.10).
+/// `<rp>` fallback parentheses stay hidden.
+/// ponytail: `<rtc>` and `ruby-position` are not supported; annotations sit above
+fn ruby(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let rem = styles.get(html::HTML).map_or(12.0, |s| s.font_size);
+    let rubies: Vec<usize> = (0..dom.nodes.len())
+        .filter(|&id| dom.element(id).is_some_and(|e| e.tag == "ruby"))
+        .collect();
+    for id in rubies {
+        let Some(own) = styles
+            .get(id)
+            .filter(|s| s.display != Display::None)
+            .cloned()
+        else {
+            continue;
+        };
+        let style_of = |parent: &Style, css: &str| {
+            let mut decls = Vec::new();
+            css::parse_decls(css, &mut decls);
+            let refs: Vec<&Decl> = decls.iter().map(|(d, _)| d).collect();
+            computed(parent, &refs, rem)
+        };
+        let children = dom
+            .nodes
+            .get(id)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+        // Base nodes up to each <rt>, and the <rt>.
+        let mut pairs: Vec<(Vec<usize>, Option<usize>)> = vec![(Vec::new(), None)];
+        for c in children {
+            match dom.element(c).map(|e| e.tag.as_str()) {
+                Some("rt") => {
+                    if let Some(last) = pairs.last_mut() {
+                        last.1 = Some(c);
+                    }
+                    pairs.push((Vec::new(), None));
+                }
+                Some("rp") => {}
+                _ => {
+                    if let Some(last) = pairs.last_mut() {
+                        last.0.push(c);
+                    }
+                }
+            }
+        }
+        let pair_style = style_of(
+            &own,
+            "display: inline-block; text-align: center; text-indent: 0",
+        );
+        let mut kept = Vec::new();
+        for (base, rt) in pairs {
+            let Some(rt) = rt else {
+                kept.extend(base);
+                continue;
+            };
+            let pair = push_node(dom, styles, el_data("::ruby"), id, &pair_style);
+            let text = style_of(
+                &pair_style,
+                "display: block; font-size: 50%; line-height: 1.1",
+            );
+            let under = style_of(&pair_style, "display: block");
+            for (kids, style) in [(vec![rt], text), (base, under)] {
+                let block = push_node(dom, styles, el_data("::ruby-row"), pair, &style);
+                if kids == [rt] {
+                    // Text nodes hold their parent's style: they change with it.
+                    // ponytail: elements inside <rt> keep their full size
+                    let small = style_of(&style, "display: inline");
+                    let texts: Vec<usize> = dom
+                        .nodes
+                        .get(rt)
+                        .map(|n| n.children.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|&c| dom.element(c).is_none())
+                        .collect();
+                    for n in std::iter::once(rt).chain(texts) {
+                        if let Some(s) = styles.get_mut(n) {
+                            *s = small.clone();
+                        }
+                    }
+                }
+                for &k in &kids {
+                    if let Some(n) = dom.nodes.get_mut(k) {
+                        n.parent = Some(block);
+                    }
+                }
+                if let Some(b) = dom.nodes.get_mut(block) {
+                    b.children = kids;
+                }
+            }
+            kept.push(pair);
+        }
+        if let Some(n) = dom.nodes.get_mut(id) {
+            n.children = kept;
+        }
+    }
+}
+
+/// Every node under `id`, depth-first.
+fn descendants(dom: &Dom, id: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    let mut stack = vec![id];
+    while let Some(n) = stack.pop() {
+        if n != id {
+            out.push(n);
+        }
+        if let Some(node) = dom.nodes.get(n) {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    out
+}
+
+fn collect_text(dom: &Dom, id: usize, out: &mut String) {
+    for n in descendants(dom, id) {
+        if let Some(NodeData::Text(t)) = dom.nodes.get(n).map(|n| &n.data) {
+            out.push_str(t);
+        }
+    }
+}
+
+/// Numbers `float: footnote` elements in document order: a superscript call
+/// goes in their place and a `1. ` marker before their text (CSS GCPM 3 §2).
+/// ponytail: `::footnote-call` and `::footnote-marker` take no styles
+fn footnotes(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let mut notes = Vec::new();
+    for id in 0..dom.nodes.len() {
+        if dom.element(id).is_none() || !styles.get(id).is_some_and(|s| s.footnote) {
+            continue;
+        }
+        // A footnote inside another stays in its text.
+        let nested = std::iter::successors(dom.nodes.get(id).and_then(|n| n.parent), |&p| {
+            dom.nodes.get(p)?.parent
+        })
+        .take(10_000)
+        .any(|p| styles.get(p).is_some_and(|s| s.footnote));
+        if nested {
+            if let Some(s) = styles.get_mut(id) {
+                s.footnote = false;
+            }
+        } else {
+            notes.push(id);
+        }
+    }
+    for (n, id) in notes.into_iter().enumerate() {
+        let Some(parent) = dom.nodes.get(id).and_then(|n| n.parent) else {
+            continue;
+        };
+        let (Some(outer), Some(own)) = (styles.get(parent).cloned(), styles.get(id).cloned())
+        else {
+            continue;
+        };
+        let number = (n + 1).to_string();
+        let call = Style {
+            display: Display::Inline,
+            vertical_align: VerticalAlign::Super,
+            font_size: outer.font_size * 0.7,
+            ..outer
+        };
+        let el = push_node(dom, styles, el_data("::footnote-call"), parent, &call);
+        push_node(dom, styles, NodeData::Text(number.clone()), el, &call);
+        if let Some(p) = dom.nodes.get_mut(parent) {
+            p.children.pop();
+            let at = p.children.iter().position(|&c| c == id).unwrap_or(0);
+            p.children.insert(at, el);
+        }
+        let marker = Style {
+            display: Display::Inline,
+            footnote: false,
+            ..own
+        };
+        let el = push_node(dom, styles, el_data("::footnote-marker"), id, &marker);
+        push_node(
+            dom,
+            styles,
+            NodeData::Text(format!("{number}. ")),
+            el,
+            &marker,
+        );
+        if let Some(p) = dom.nodes.get_mut(id) {
+            p.children.pop();
+            p.children.insert(0, el);
+        }
+    }
+}
+
+/// Wraps the first letter of block `id`, with the punctuation before it, in a
+/// `::first-letter` element styled `style` (CSS Pseudo-Elements 4 §2.3).
+/// ponytail: the letter inherits from the block, not from an inline element
+/// it sits in; text from ::before is not looked at
+fn first_letter(dom: &mut Dom, styles: &mut Vec<Style>, id: usize, style: &Style) {
+    // The first text in the flow, depth-first, before any image or line break.
+    let mut stack = vec![id];
+    let mut found = None;
+    while let Some(n) = stack.pop() {
+        let Some(node) = dom.nodes.get(n) else {
+            continue;
+        };
+        match &node.data {
+            NodeData::Text(t) if !t.trim().is_empty() => {
+                found = Some(n);
+                break;
+            }
+            NodeData::Element(el) if n != id => {
+                let s = styles.get(n);
+                let out_of_flow = s.is_none_or(|s| {
+                    s.display == Display::None
+                        || s.float != Side::None
+                        || matches!(s.position, Position::Absolute | Position::Fixed)
+                });
+                if matches!(el.tag.as_str(), "img" | "br" | "svg" | "input") {
+                    return;
+                }
+                if out_of_flow || el.tag.starts_with("::") {
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if n == id || dom.element(n).is_some() {
+            stack.extend(node.children.iter().rev());
+        }
+    }
+    let Some(text_id) = found else {
+        return;
+    };
+    let Some(NodeData::Text(text)) = dom.nodes.get(text_id).map(|n| &n.data) else {
+        return;
+    };
+    let start = text.len() - text.trim_start().len();
+    let mut end = start;
+    for (i, c) in text[start..].char_indices() {
+        end = start + i + c.len_utf8();
+        if !c.is_ascii_punctuation() && !matches!(c, '«' | '»' | '“' | '”' | '„' | '‘' | '’')
+        {
+            break;
+        }
+    }
+    let (before, letter, rest) = (
+        text.get(..start).unwrap_or_default().to_owned(),
+        text.get(start..end).unwrap_or_default().to_owned(),
+        text.get(end..).unwrap_or_default().to_owned(),
+    );
+    let Some(parent) = dom.nodes.get(text_id).and_then(|n| n.parent) else {
+        return;
+    };
+    let text_style = styles.get(text_id).cloned().unwrap_or_else(Style::initial);
+    // The text node keeps what comes before the letter; the letter and the rest follow it.
+    if let Some(node) = dom.nodes.get_mut(text_id) {
+        node.data = NodeData::Text(before);
+    }
+    let tail = push_node(dom, styles, NodeData::Text(rest), parent, &text_style);
+    if let Some(p) = dom.nodes.get_mut(parent) {
+        p.children.pop();
+        let at = p
+            .children
+            .iter()
+            .position(|&c| c == text_id)
+            .map_or(0, |i| i + 1);
+        p.children.insert(at, tail);
+    }
+    // Floats are laid out only as children of the block: a floated letter
+    // goes there, before the inline element holding the text.
+    let (home, next) = if style.float == Side::None {
+        (parent, tail)
+    } else {
+        let mut top = text_id;
+        while let Some(p) = dom
+            .nodes
+            .get(top)
+            .and_then(|n| n.parent)
+            .filter(|&p| p != id)
+        {
+            top = p;
+        }
+        (id, top)
+    };
+    let el = push_node(dom, styles, el_data("::first-letter"), home, style);
+    push_node(dom, styles, NodeData::Text(letter), el, style);
+    if let Some(p) = dom.nodes.get_mut(home) {
+        p.children.pop();
+        let at = p.children.iter().position(|&c| c == next).unwrap_or(0);
+        p.children.insert(at, el);
+    }
+}
+
+fn el_data(tag: &str) -> NodeData {
+    NodeData::Element(Element {
+        tag: tag.to_owned(),
+        attrs: Vec::new(),
+    })
+}
+
+/// Appends a node as the last child of `parent`, styled `style`; its index.
+fn push_node(
+    dom: &mut Dom,
+    styles: &mut Vec<Style>,
+    data: NodeData,
+    parent: usize,
+    style: &Style,
+) -> usize {
+    let at = dom.nodes.len();
+    dom.nodes.push(Node {
+        parent: Some(parent),
+        children: Vec::new(),
+        data,
+    });
+    styles.push(style.clone());
+    if let Some(p) = dom.nodes.get_mut(parent) {
+        p.children.push(at);
+    }
+    at
 }
 
 /// Counter names with their values.
@@ -335,13 +840,39 @@ impl Counters {
         }
     }
 
-    fn text(&self, content: &[Content], attr: impl Fn(&str) -> String) -> String {
-        content
-            .iter()
-            .map(|c| match c {
+    /// Text of `content`, cut where leaders go: each leader's pattern
+    /// follows the text before it.
+    fn text(
+        &self,
+        content: &[Content],
+        attr: impl Fn(&str) -> String,
+        targets: &Targets,
+    ) -> Vec<(String, Option<String>)> {
+        let mut out = vec![(String::new(), None)];
+        for c in content {
+            let text = match c {
+                Content::Leader(p) => {
+                    if let Some(last) = out.last_mut() {
+                        last.1 = Some(p.clone());
+                    }
+                    out.push((String::new(), None));
+                    continue;
+                }
+                Content::TargetPage { attr: name, style } => {
+                    let href = attr(name);
+                    let id = href.trim().strip_prefix('#').unwrap_or_default();
+                    targets.used.set(true);
+                    targets
+                        .pages
+                        .get(id)
+                        .map(|&p| crate::layout::counter_text(p, *style))
+                        .unwrap_or_default()
+                }
                 Content::Text(t) => t.clone(),
                 Content::Attr(name) => attr(name),
-                Content::Page | Content::Pages => String::new(),
+                Content::Page | Content::Pages | Content::Own | Content::Named { .. } => {
+                    String::new()
+                }
                 Content::Counter {
                     name,
                     style,
@@ -368,22 +899,34 @@ impl Counters {
                         None => fmt(stack.last().unwrap_or(&0)),
                     }
                 }
-            })
-            .collect()
+            };
+            if let Some(last) = out.last_mut() {
+                last.0.push_str(&text);
+            }
+        }
+        out
     }
 }
 
 /// Texts of the `::before` and `::after` boxes in `pseudos`, with counters
 /// counted through the document in order.
+#[allow(clippy::type_complexity)]
 fn pseudo_texts(
     dom: &Dom,
     styles: &[Style],
     pseudos: Vec<(usize, PseudoElement, Style)>,
-) -> Vec<(usize, PseudoElement, Style, String)> {
-    let mut by_node: HashMap<usize, [Option<Style>; 2]> = HashMap::new();
+    targets: &Targets,
+) -> Vec<(usize, PseudoElement, Style, Vec<(String, Option<String>)>)> {
+    let mut by_node: HashMap<usize, [Option<Style>; 3]> = HashMap::new();
     for (id, which, style) in pseudos {
         let slot = by_node.entry(id).or_default();
-        slot[usize::from(which == PseudoElement::After)] = Some(style);
+        let i = match which {
+            PseudoElement::Before => 0,
+            PseudoElement::After => 1,
+            PseudoElement::Marker => 2,
+            PseudoElement::FirstLetter => continue,
+        };
+        slot[i] = Some(style);
     }
     let mut out = Vec::new();
     let mut counters = Counters::default();
@@ -414,10 +957,19 @@ fn pseudo_texts(
             }
             stack.push((id, child + 1, scope));
             let mut own = Vec::new();
+            // The marker comes first, then ::before (CSS Lists 3 §3.1).
+            if let Some(Some(marker)) = by_node.get_mut(&c).map(|p| p[2].take()) {
+                counters.apply(&marker, &mut own);
+                let text = match marker.content.clone() {
+                    Some(content) => counters.text(&content, |n| attr(c, n), targets),
+                    None => Vec::new(),
+                };
+                out.push((c, PseudoElement::Marker, marker, text));
+            }
             if let Some(Some(before)) = by_node.get_mut(&c).map(|p| p[0].take()) {
                 counters.apply(&before, &mut own);
                 if let Some(content) = before.content.clone() {
-                    let text = counters.text(&content, |n| attr(c, n));
+                    let text = counters.text(&content, |n| attr(c, n), targets);
                     out.push((c, PseudoElement::Before, before, text));
                 }
             }
@@ -429,7 +981,7 @@ fn pseudo_texts(
             if let Some(Some(after)) = by_node.get_mut(&id).map(|p| p[1].take()) {
                 counters.apply(&after, &mut own);
                 if let Some(content) = after.content.clone() {
-                    let text = counters.text(&content, |n| attr(id, n));
+                    let text = counters.text(&content, |n| attr(id, n), targets);
                     out.push((id, PseudoElement::After, after, text));
                 }
             }
@@ -455,7 +1007,7 @@ tfoot { display: table-footer-group }
 tr { display: table-row }
 td, th { display: table-cell; padding: 1px }
 col, colgroup { display: none }
-img { display: inline-block }
+img, svg { display: inline-block }
 body { margin: 8px }
 p, dl, figure, pre { margin: 1em 0 }
 blockquote, figure { margin: 1em 40px }
@@ -477,6 +1029,7 @@ h1, h2, h3, h4, h5, h6 { break-after: avoid }
 i, em, cite, var, dfn, address { font-style: italic }
 u, ins, a { text-decoration: underline }
 s, strike, del { text-decoration: line-through }
+abbr[title] { text-decoration: underline dotted }
 a { color: #0000ee }
 pre, code, kbd, samp, tt { font-family: monospace }
 sub { vertical-align: sub; font-size: smaller }
@@ -485,6 +1038,34 @@ pre { white-space: pre }
 th { text-align: center }
 center { text-align: center }
 hr { border: 1px solid gray; margin: .5em 0 }
+[hidden], datalist, noembed, noframes, rp { display: none }
+listing, plaintext, xmp, menu, dir, hgroup, search, optgroup { display: block }
+listing, plaintext, xmp { font-family: monospace; white-space: pre; margin: 1em 0 }
+menu, dir { margin: 1em 0; padding-left: 40px; list-style-type: disc }
+menu > li, dir > li { display: list-item }
+small { font-size: smaller }
+big { font-size: larger }
+mark { background-color: yellow; color: black }
+q::before { content: '“' }
+q::after { content: '”' }
+q q::before { content: '‘' }
+q q::after { content: '’' }
+fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
+legend { padding: 0 2px }
+[dir=rtl], [dir=RTL] { direction: rtl }
+[dir=ltr], [dir=LTR] { direction: ltr }
+bdo[dir] { unicode-bidi: bidi-override }
+input, select, textarea, button { display: inline-block; font-size: 10pt; border: 1px solid #767676;
+  padding: 1px 2px; background-color: white; color: black; text-indent: 0; text-align: left }
+input, select { white-space: pre; overflow: hidden }
+input { width: 150px; min-height: 1.2em }
+input[type=hidden], option, optgroup, select > * { display: none }
+input[type=checkbox], input[type=radio] { width: 13px; height: 13px; padding: 2px; margin: 3px 3px 0 4px;
+  box-sizing: border-box; vertical-align: -2px }
+input[type=radio] { border-radius: 50% }
+input[type=submit], input[type=reset], input[type=button], input[type=image], button {
+  width: auto; padding: 1px 6px; border-radius: 3px; background-color: #efefef; text-align: center }
+textarea { white-space: pre-wrap; width: 180px; min-height: 2.6em; font-family: monospace }
 ";
 
 /// Styles `dom` from the UA sheet, `<style>` elements and `<link rel=stylesheet>`
@@ -548,7 +1129,12 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
                 let rules = (&sheet, candidates.as_slice(), ua_rules);
                 let s = compute(&tree, id, el, parent, rules, root_font_size);
                 if !pseudo_rules.is_empty() {
-                    for which in [PseudoElement::Before, PseudoElement::After] {
+                    for which in [
+                        PseudoElement::Before,
+                        PseudoElement::After,
+                        PseudoElement::Marker,
+                        PseudoElement::FirstLetter,
+                    ] {
                         let rules = (&sheet, pseudo_rules.as_slice());
                         if let Some(p) = compute_pseudo(&tree, id, &s, rules, which, root_font_size)
                         {
@@ -568,6 +1154,7 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
     Styled {
         styles,
         page: sheet.page,
+        font_faces: sheet.font_faces,
         pseudos,
     }
 }
@@ -720,7 +1307,14 @@ fn compute_pseudo(
     matched.sort_by_key(|(key, _)| *key);
     let decls: Vec<&Decl> = matched.into_iter().map(|(_, d)| d).collect();
     let s = computed(parent, &decls, rem);
-    (s.content.is_some() && s.display != Display::None).then_some(s)
+    let shown = if which == PseudoElement::Marker {
+        parent.display == Display::ListItem
+    } else if which == PseudoElement::FirstLetter {
+        !matches!(parent.display, Display::Inline | Display::None)
+    } else {
+        s.content.is_some() && s.display != Display::None
+    };
+    shown.then_some(s)
 }
 
 fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
@@ -767,6 +1361,29 @@ fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
             )
         {
             add("text-align", &a);
+        }
+    }
+    if let Some(t) = el
+        .attr("type")
+        .filter(|_| matches!(tag, "ol" | "ul" | "li"))
+    {
+        // Case matters: a and A, i and I differ.
+        let style = match t.trim() {
+            "1" => "decimal",
+            "a" => "lower-alpha",
+            "A" => "upper-alpha",
+            "i" => "lower-roman",
+            "I" => "upper-roman",
+            t if ["disc", "circle", "square", "none"]
+                .iter()
+                .any(|k| t.eq_ignore_ascii_case(k)) =>
+            {
+                t
+            }
+            _ => "",
+        };
+        if !style.is_empty() {
+            add("list-style-type", &style.to_ascii_lowercase());
         }
     }
     if let Some(v) = el.attr("valign").filter(|_| cell || row_or_group) {
@@ -996,6 +1613,14 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Content(c) => s.content = c.clone(),
         Decl::Opacity(v) => s.opacity = *v,
         Decl::TextOverflow(e) => s.text_overflow_ellipsis = *e,
+        Decl::StringSet(sets) => {
+            s.string_set = (!sets.is_empty()).then(|| sets.clone());
+        }
+        Decl::Page(name) => {
+            if name.is_some() {
+                s.page = name.clone();
+            }
+        }
         Decl::Outline(part) => match *part {
             OutlinePart::Width(l) => s.outline.0 = abs(l, em, rem),
             OutlinePart::Style(st) => s.outline.1 = st,
@@ -1034,13 +1659,33 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Clear(c) => s.clear = *c,
         Decl::Position(p) => s.position = *p,
         Decl::Inset(side, l) => set(&mut s.inset, *side, size(*l)),
-        Decl::BorderRadius(corner, l) => set(&mut s.border_radius, *corner, size(*l)),
+        Decl::BorderRadius(corner, [h, v]) => {
+            if let Some(c) = s.border_radius.get_mut(*corner) {
+                *c = [size(*h), size(*v)];
+            }
+        }
         Decl::MinWidth(l) => s.min_width = size(*l),
         Decl::MaxWidth(l) => s.max_width = size(*l),
         Decl::MinHeight(l) => s.min_height = size(*l),
         Decl::MaxHeight(l) => s.max_height = size(*l),
         Decl::Color(c) => s.color = *c,
         Decl::Background(c) => s.background = (c.a > 0).then_some(*c),
+        Decl::BgImage(i) => s.background_image = i.clone(),
+        Decl::BgSize(size) => {
+            let pt = |l: Length| match resolve(l, em, rem) {
+                Size::Pt(v) => Length::Pt(v),
+                Size::Percent(p) => Length::Percent(p),
+                Size::Auto => Length::Auto,
+            };
+            s.background_size = match *size {
+                css::BgSize::Fixed(w, h) => css::BgSize::Fixed(pt(w), pt(h)),
+                other => other,
+            };
+        }
+        Decl::BgPosition([x, y]) => {
+            s.background_position = [resolve(*x, em, rem), resolve(*y, em, rem)];
+        }
+        Decl::BgRepeat(r) => s.background_repeat = *r,
         Decl::FontFamily(f) => s.font_family = f.clone(),
         Decl::FontSize(_) => {}
         Decl::FontWeight(w) => {
@@ -1066,10 +1711,40 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
             }
         }
         Decl::TextAlign(a) => s.text_align = *a,
+        Decl::Direction(rtl) => s.rtl = *rtl,
+        Decl::BidiOverride(o) => s.bidi_override = *o,
         Decl::TextIndent(l) => s.text_indent = size(*l),
         Decl::TextTransform(t) => s.text_transform = *t,
         Decl::LetterSpacing(l) => s.letter_spacing = abs(*l, em, rem),
+        Decl::WordSpacing(l) => s.word_spacing = abs(*l, em, rem),
+        Decl::ZIndex(z) => s.z_index = *z,
+        Decl::Footnote(f) => s.footnote = *f,
+        Decl::ColumnCount(n) => s.columns.0 = *n,
+        Decl::ColumnWidth(w) => s.columns.1 = w.map(|w| abs(w, em, rem)),
+        Decl::ColumnRule(part) => match *part {
+            OutlinePart::Width(l) => s.column_rule.0 = abs(l, em, rem),
+            OutlinePart::Style(st) => s.column_rule.1 = st,
+            OutlinePart::Color(c) => s.column_rule.2 = c,
+            OutlinePart::Offset(_) => {}
+        },
+        Decl::WordBreak(b) => s.word_break = *b,
         Decl::Decoration(d) => s.decoration = *d,
+        Decl::DecorationLine([u, l, o]) => {
+            (
+                s.decoration.underline,
+                s.decoration.line_through,
+                s.decoration.overline,
+            ) = (*u, *l, *o);
+        }
+        Decl::DecorationStyle(st) => s.decoration.style = *st,
+        Decl::DecorationColor(c) => s.decoration.color = *c,
+        Decl::TextShadow(shadows) => {
+            s.text_shadow = shadows.as_ref().map(|list| {
+                list.iter()
+                    .map(|([x, y], c)| (abs(*x, em, rem), abs(*y, em, rem), c.unwrap_or(s.color)))
+                    .collect()
+            });
+        }
         Decl::WhiteSpace(w) => s.white_space = *w,
         Decl::Hyphens(h) => s.hyphens = *h,
         Decl::BreakBefore(b) => s.break_before = *b,
@@ -1078,6 +1753,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Orphans(n) => s.orphans = *n,
         Decl::Widows(n) => s.widows = *n,
         Decl::ListStyle(l) => s.list_style = *l,
+        Decl::ListInside(i) => s.list_inside = *i,
         Decl::BorderBox(b) => s.border_box = *b,
         Decl::VerticalAlign(v) => {
             s.vertical_align = match *v {
@@ -1103,7 +1779,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Order(o) => s.flex.order = *o,
         Decl::RowGap(l) => s.flex.row_gap = size(*l),
         Decl::ColumnGap(l) => s.flex.column_gap = size(*l),
-        Decl::GridColumns(t) => {
+        Decl::GridColumns(t) | Decl::GridRows(t) => {
             // Lengths in em resolve now, against this element's font size.
             let pt = |l: Length| match size(l) {
                 Size::Pt(v) => Length::Pt(v),
@@ -1117,15 +1793,23 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
                     other => other,
                 },
             };
-            s.flex.columns = Rc::new(GridTemplate {
+            let fixed = Rc::new(GridTemplate {
                 tracks: t.tracks.iter().map(fix).collect(),
                 auto_repeat: t
                     .auto_repeat
                     .as_ref()
                     .map(|(at, list)| (*at, list.iter().map(fix).collect())),
             });
+            if matches!(decl, Decl::GridRows(_)) {
+                s.flex.rows = fixed;
+            } else {
+                s.flex.columns = fixed;
+            }
         }
         Decl::GridColumn(p) => s.flex.column = *p,
+        Decl::GridRow(p) => s.flex.row = *p,
+        Decl::GridAreas(a) => s.flex.areas = a.clone(),
+        Decl::GridArea(a) => s.flex.area = a.clone(),
         Decl::Inherit(name) => inherit_one(s, parent, name),
     }
 }
@@ -1171,7 +1855,10 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "text-indent" => s.text_indent = p.text_indent,
         "text-transform" => s.text_transform = p.text_transform,
         "letter-spacing" => s.letter_spacing = p.letter_spacing,
+        "word-spacing" => s.word_spacing = p.word_spacing,
+        "overflow-wrap" | "word-wrap" | "word-break" => s.word_break = p.word_break,
         "text-decoration" => s.decoration = p.decoration,
+        "text-shadow" => s.text_shadow = p.text_shadow.clone(),
         "white-space" => s.white_space = p.white_space,
         "hyphens" | "-webkit-hyphens" => s.hyphens = p.hyphens,
         "break-before" => s.break_before = p.break_before,
@@ -1180,6 +1867,7 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "orphans" => s.orphans = p.orphans,
         "widows" => s.widows = p.widows,
         "list-style-type" => s.list_style = p.list_style,
+        "list-style-position" => s.list_inside = p.list_inside,
         "box-sizing" => s.border_box = p.border_box,
         "vertical-align" => s.vertical_align = p.vertical_align,
         "border-collapse" => s.border_collapse = p.border_collapse,
@@ -1603,7 +2291,7 @@ mod tests {
         <ol><li>1<ol><li>1.1</li><li>1.2</li></ol></li><li>2</li></ol><p></p>"#;
         let mut dom = html::parse(src);
         let mut styled = cascade(&dom, &|_| None);
-        insert_pseudos(&mut dom, &mut styled);
+        insert_pseudos(&mut dom, &mut styled, &Default::default());
         let texts: Vec<&str> = dom
             .nodes
             .iter()

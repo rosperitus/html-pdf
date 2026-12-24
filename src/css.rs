@@ -12,6 +12,18 @@ use std::str::Chars;
 pub struct Sheet {
     pub rules: Vec<Rule>,
     pub page: PageRule,
+    pub font_faces: Vec<FontFace>,
+}
+
+/// An `@font-face` rule: the family it names and where its file is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontFace {
+    /// Lowercase.
+    pub family: String,
+    /// `url()` sources in order, as written.
+    pub src: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: Option<bool>,
 }
 
 pub struct Rule {
@@ -21,7 +33,7 @@ pub struct Rule {
 }
 
 /// Declarations from plain `@page` rules; later rules override earlier ones.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Clone, Default, Debug, PartialEq)]
 pub struct PageRule {
     /// Width and height in points.
     pub size: Option<(f32, f32)>,
@@ -31,6 +43,8 @@ pub struct PageRule {
     /// `@page :first`, `:left` and `:right` rules, over this one on the
     /// pages they select; their sizes are ignored.
     pub selected: Vec<(PageSide, PageRule)>,
+    /// `@page name` rules, for elements with `page: name`, lowercased.
+    pub named: Vec<(String, PageRule)>,
 }
 
 /// Pages an `@page` pseudo-class selects; the first page is a right page.
@@ -42,6 +56,28 @@ pub enum PageSide {
 }
 
 impl PageRule {
+    /// The rule for pages named `name`: this one with the `@page name`
+    /// rules over it. Their own `:first`, `:left` and `:right` stay.
+    /// ponytail: `@page name:first` is ignored, and `:first`, `:left` and
+    /// `:right` override a named rule, though CSS ranks the name higher
+    pub fn named(&self, name: Option<&str>) -> PageRule {
+        let mut out = PageRule {
+            named: Vec::new(),
+            ..self.clone()
+        };
+        for (_, rule) in self.named.iter().filter(|(n, _)| Some(n.as_str()) == name) {
+            out.size = rule.size.or(out.size);
+            for (slot, m) in out.margin.iter_mut().zip(rule.margin) {
+                *slot = m.or(*slot);
+            }
+            for b in &rule.boxes {
+                out.boxes.retain(|o| o.at != b.at);
+                out.boxes.push(b.clone());
+            }
+        }
+        out
+    }
+
     /// The rules that apply to page `index` (from 0), weakest first.
     pub fn layers(&self, index: usize) -> impl Iterator<Item = &PageRule> {
         let side = if index.is_multiple_of(2) {
@@ -71,13 +107,46 @@ pub const MARGIN_BOXES: [&str; 6] = [
     "bottom-right",
 ];
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MarginBox {
     /// Index into [`MARGIN_BOXES`].
     pub at: usize,
     pub content: Vec<Content>,
     pub decls: Vec<(Decl, bool)>,
 }
+
+/// A `background-image`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgImage {
+    Url(String),
+    /// `linear-gradient()`: its direction and color stops, positions where given.
+    Linear {
+        dir: GradientDir,
+        stops: Vec<(Color, Option<Length>)>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientDir {
+    /// Degrees clockwise from up.
+    Angle(f32),
+    /// `to right top` and the like: -1 or 1 across and down.
+    Corner(f32, f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BgSize {
+    /// Width and height; `Auto` for the image's own (or its ratio).
+    Fixed(Length, Length),
+    Cover,
+    Contain,
+}
+
+/// `text-shadow` offsets across and down, with their colors.
+pub type TextShadows = Rc<[([Length; 2], Option<Color>)]>;
+
+/// `string-set` names with the `content` they take.
+pub type StringSets = Rc<[(String, Vec<Content>)]>;
 
 /// A piece of a `content` value.
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +164,21 @@ pub enum Content {
     Page,
     /// `counter(pages)`
     Pages,
+    /// `target-counter(attr(name), page, style)`: the page of the element
+    /// the attribute points to (`#id`).
+    TargetPage {
+        attr: String,
+        style: ListStyle,
+    },
+    /// `leader(".")`: the pattern repeated over the rest of the line.
+    Leader(String),
+    /// `content()` in `string-set`: the element's text.
+    Own,
+    /// `string(name)` in margin boxes; `last` for `string(name, last)`.
+    Named {
+        name: String,
+        last: bool,
+    },
 }
 
 pub struct Selector {
@@ -109,6 +193,8 @@ pub struct Selector {
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
+    FirstLetter,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -212,6 +298,11 @@ pub enum BorderStyle {
     Solid,
     Dashed,
     Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -274,6 +365,9 @@ pub enum TextTransform {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TextAlign {
+    /// The start side of the line: left, or right in right-to-left text.
+    Start,
+    End,
     Left,
     Right,
     Center,
@@ -341,6 +435,20 @@ pub enum LineHeight {
 pub struct Decoration {
     pub underline: bool,
     pub line_through: bool,
+    pub overline: bool,
+    /// `text-decoration-style`; wavy draws solid.
+    pub style: DecorationStyle,
+    /// `text-decoration-color`; the text color when `None`.
+    pub color: Option<Color>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DecorationStyle {
+    #[default]
+    Solid,
+    Double,
+    Dotted,
+    Dashed,
 }
 
 /// A longhand declaration. Sides are indexed top, right, bottom, left.
@@ -365,7 +473,8 @@ pub enum Decl {
     /// `None` is `currentColor`.
     BorderColor(usize, Option<Color>),
     /// Corner radius: top-left, top-right, bottom-right, bottom-left.
-    BorderRadius(usize, Length),
+    /// A corner's horizontal and vertical radius.
+    BorderRadius(usize, [Length; 2]),
     Width(Length),
     Height(Length),
     /// `Both` never appears for `float`.
@@ -389,10 +498,39 @@ pub enum Decl {
     Italic(bool),
     LineHeight(LineHeight),
     TextAlign(TextAlign),
+    /// `direction: rtl`.
+    Direction(bool),
+    /// `unicode-bidi: bidi-override` or `isolate-override`.
+    BidiOverride(bool),
     TextIndent(Length),
     TextTransform(TextTransform),
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
+    WordSpacing(Length),
+    /// `column-count` and `column-width`; `None` for `auto`.
+    ColumnCount(Option<u32>),
+    ColumnWidth(Option<Length>),
+    /// One part of `column-rule`, as for `outline`.
+    ColumnRule(OutlinePart),
+    ZIndex(Option<i32>),
+    /// `float: footnote`.
+    Footnote(bool),
+    /// `text-decoration-line`: underline, line-through, overline.
+    DecorationLine([bool; 3]),
+    DecorationStyle(DecorationStyle),
+    DecorationColor(Option<Color>),
+    /// `text-shadow`: offsets across and down, and colors.
+    TextShadow(Option<TextShadows>),
+    /// `list-style-position: inside`.
+    ListInside(bool),
+    BgImage(Option<Rc<BgImage>>),
+    BgSize(BgSize),
+    BgPosition([Length; 2]),
+    /// Across, down.
+    BgRepeat([bool; 2]),
+    /// `overflow-wrap: anywhere` and the like: words may break anywhere
+    /// when they do not fit; with `break-all` (true) inside lines too.
+    WordBreak(Option<bool>),
     Decoration(Decoration),
     WhiteSpace(WhiteSpace),
     Hyphens(Hyphens),
@@ -423,6 +561,12 @@ pub enum Decl {
     RowGap(Length),
     ColumnGap(Length),
     GridColumns(Rc<GridTemplate>),
+    GridRows(Rc<GridTemplate>),
+    GridRow(GridPlacement),
+    /// `grid-template-areas`: the names of each row's cells.
+    GridAreas(Option<GridAreas>),
+    /// `grid-area` with a name.
+    GridArea(Option<Rc<str>>),
     GridColumn(GridPlacement),
     /// `inherit` for the named longhand.
     Inherit(&'static str),
@@ -432,6 +576,10 @@ pub enum Decl {
     /// `display: flow-root` or an `overflow` other than `visible`: the box
     /// starts a block formatting context. Index 0 is display, 1 overflow.
     NewContext(usize, bool),
+    /// `page`: the named page the element goes on; `None` is `auto`.
+    Page(Option<Rc<str>>),
+    /// `string-set`: names with the values they take.
+    StringSet(StringSets),
     /// `text-overflow`: `ellipsis` (true) or `clip`.
     TextOverflow(bool),
     /// `opacity`, from 0 to 1.
@@ -504,6 +652,9 @@ pub struct GridTemplate {
     /// `repeat(auto-fill | auto-fit, ...)`: where it goes in `tracks` and one repetition.
     pub auto_repeat: Option<(usize, Vec<Track>)>,
 }
+
+/// Cell names, row by row; every row has as many.
+pub type GridAreas = Rc<[Vec<String>]>;
 
 /// `grid-column`: 1-based lines, negative from the end, or a span.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -622,11 +773,18 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
             let name_len = at.find(|c: char| !is_ident(c)).unwrap_or(at.len());
             let (name, cond) = at.split_at(name_len);
             match name.to_ascii_lowercase().as_str() {
+                "font-face" => sheet.font_faces.extend(font_face(body)),
                 "media" if depth < MAX_NESTING && media_matches(cond) => {
                     parse_rules(body, sheet, depth + 1)
                 }
                 "page" if cond.trim().is_empty() => parse_page(body, &mut sheet.page),
-                // ponytail: named pages and :blank are ignored
+                // ponytail: :blank is ignored
+                "page" if cond.trim().chars().all(is_ident) => {
+                    let mut rule = PageRule::default();
+                    parse_page(body, &mut rule);
+                    let name = cond.trim().to_ascii_lowercase();
+                    sheet.page.named.push((name, rule));
+                }
                 "page" => {
                     let side = match cond.trim().to_ascii_lowercase().as_str() {
                         ":first" => Some(PageSide::First),
@@ -657,7 +815,7 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
 }
 
 /// ponytail: media features are not evaluated; only `print` queries may carry them
-fn media_matches(query: &str) -> bool {
+pub(crate) fn media_matches(query: &str) -> bool {
     let query = query.to_ascii_lowercase();
     query.trim().is_empty()
         || split_top(&query, |c| c == ',').iter().any(|q| {
@@ -770,9 +928,12 @@ fn content(value: &str) -> Vec<Content> {
                 let mut args = String::new();
                 if chars.next_if_eq(&'(').is_some() {
                     let mut quote = None;
+                    let mut depth = 0u32;
                     for ch in chars.by_ref() {
                         match (quote, ch) {
-                            (None, ')') => break,
+                            (None, ')') if depth == 0 => break,
+                            (None, ')') => depth -= 1,
+                            (None, '(') => depth += 1,
                             (None, '"' | '\'') => quote = Some(ch),
                             (Some(q), ch) if ch == q => quote = None,
                             _ => {}
@@ -822,6 +983,36 @@ fn content(value: &str) -> Vec<Content> {
                         }
                     }
                     ("attr", _) if !name.is_empty() => out.push(Content::Attr(name)),
+                    // ponytail: only the page counter of the target; target-text is unsupported
+                    ("target-counter", _) => {
+                        let attr = name
+                            .strip_prefix("attr(")
+                            .and_then(|a| a.strip_suffix(')'))
+                            .map(|a| a.trim().to_owned());
+                        let counter = args.get(1).map(|c| c.to_ascii_lowercase());
+                        if let (Some(attr), Some("page"), Some(style)) =
+                            (attr, counter.as_deref(), style(2))
+                        {
+                            out.push(Content::TargetPage { attr, style });
+                        }
+                    }
+                    ("content", "" | "text") => out.push(Content::Own),
+                    // ponytail: `start` and `first-except` act as `first`
+                    ("string", _) if !name.is_empty() => out.push(Content::Named {
+                        name,
+                        last: args.get(1).is_some_and(|a| a.eq_ignore_ascii_case("last")),
+                    }),
+                    ("leader", _) => {
+                        let pattern = match name.as_str() {
+                            "dotted" => Some(". ".to_owned()),
+                            "solid" => Some("_".to_owned()),
+                            "space" => Some(" ".to_owned()),
+                            _ => args.first().and_then(|s| unquote(s)),
+                        };
+                        if let Some(p) = pattern.filter(|p| !p.is_empty()) {
+                            out.push(Content::Leader(p));
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1037,6 +1228,8 @@ fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
     match name.as_str() {
         "before" => return Some(Pseudo::Element(PseudoElement::Before)),
         "after" => return Some(Pseudo::Element(PseudoElement::After)),
+        "marker" if double => return Some(Pseudo::Element(PseudoElement::Marker)),
+        "first-letter" => return Some(Pseudo::Element(PseudoElement::FirstLetter)),
         // Other pseudo-elements generate nothing this engine draws.
         _ if double => return None,
         _ => {}
@@ -1163,7 +1356,7 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             continue;
         };
         let name = name.trim().to_ascii_lowercase();
-        if name == "content" {
+        if name == "content" || name == "string-set" {
             // Strings keep their case.
             let raw = value.trim();
             let (raw, important) = match raw.rfind('!') {
@@ -1172,6 +1365,20 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
                 }
                 _ => (raw, false),
             };
+            if name == "string-set" {
+                let sets: Vec<(String, Vec<Content>)> = split_top(raw, |c| c == ',')
+                    .into_iter()
+                    .filter_map(|set| {
+                        let set = set.trim();
+                        let end = set.find(|c: char| !is_ident(c)).unwrap_or(set.len());
+                        let name = set.get(..end)?.to_ascii_lowercase();
+                        (!name.is_empty() && name != "none")
+                            .then(|| (name, content(set.get(end..).unwrap_or_default())))
+                    })
+                    .collect();
+                out.push((Decl::StringSet(Rc::from(sets)), important));
+                continue;
+            }
             let parsed = match raw.to_ascii_lowercase().as_str() {
                 "normal" | "none" => None,
                 _ => Some(Rc::from(content(raw))),
@@ -1179,7 +1386,21 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             out.push((Decl::Content(parsed), important));
             continue;
         }
-        let mut value = value.trim().to_ascii_lowercase();
+        let raw = value.trim();
+        let mut value = raw.to_ascii_lowercase();
+        // File names in url() keep their case; ASCII lowercasing keeps byte offsets.
+        let mut from = 0;
+        while let Some(at) = value
+            .get(from..)
+            .and_then(|v| v.find("url("))
+            .map(|i| i + from)
+        {
+            let end = value[at..].find(')').map_or(value.len(), |e| at + e);
+            if let Some(orig) = raw.get(at + 4..end) {
+                value.replace_range(at + 4..end, orig);
+            }
+            from = end;
+        }
         let mut important = false;
         if let Some(bang) = value.rfind('!')
             && value[bang + 1..].trim() == "important"
@@ -1335,26 +1556,30 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             ])
         }
         "border-radius" => {
-            // ponytail: elliptical radii after '/' are dropped; corners are circular
-            let circular = value.split('/').next().unwrap_or(value);
-            let parts: Vec<Length> = split_ws(circular)
-                .into_iter()
-                .map(non_negative)
-                .collect::<Option<_>>()?;
-            let get = |i: usize| parts.get(i).copied();
-            let [tl, tr, br, bl] = match parts.len() {
-                1 => [get(0)?; 4],
-                2 => [get(0)?, get(1)?, get(0)?, get(1)?],
-                3 => [get(0)?, get(1)?, get(2)?, get(1)?],
-                4 => [get(0)?, get(1)?, get(2)?, get(3)?],
-                _ => return None,
+            // Horizontal radii, then after '/' vertical ones (CSS Backgrounds §5.1).
+            let corners = |list: &str| -> Option<[Length; 4]> {
+                let parts: Vec<Length> = split_ws(list)
+                    .into_iter()
+                    .map(non_negative)
+                    .collect::<Option<_>>()?;
+                let get = |i: usize| parts.get(i).copied();
+                Some(match parts.len() {
+                    1 => [get(0)?; 4],
+                    2 => [get(0)?, get(1)?, get(0)?, get(1)?],
+                    3 => [get(0)?, get(1)?, get(2)?, get(1)?],
+                    4 => [get(0)?, get(1)?, get(2)?, get(3)?],
+                    _ => return None,
+                })
             };
-            Some(vec![
-                Decl::BorderRadius(0, tl),
-                Decl::BorderRadius(1, tr),
-                Decl::BorderRadius(2, br),
-                Decl::BorderRadius(3, bl),
-            ])
+            let (h, v) = match value.split_once('/') {
+                Some((h, v)) => (corners(h)?, corners(v)?),
+                None => (corners(value)?, corners(value)?),
+            };
+            Some(
+                (0..4)
+                    .map(|i| Decl::BorderRadius(i, [h[i], v[i]]))
+                    .collect(),
+            )
         }
         "border-top-left-radius"
         | "border-top-right-radius"
@@ -1363,9 +1588,15 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             let corner = ["top-left", "top-right", "bottom-right", "bottom-left"]
                 .iter()
                 .position(|c| name.contains(c))?;
-            let first = split_ws(value).into_iter().next()?;
-            one(Decl::BorderRadius(corner, non_negative(first)?))
+            let parts = split_ws(value);
+            let (h, v) = match parts.as_slice() {
+                [a] => (non_negative(a)?, non_negative(a)?),
+                [a, b] => (non_negative(a)?, non_negative(b)?),
+                _ => return None,
+            };
+            one(Decl::BorderRadius(corner, [h, v]))
         }
+        "float" if value == "footnote" => Some(vec![Decl::Float(Side::None), Decl::Footnote(true)]),
         "float" | "clear" => {
             let side = match value {
                 "none" => Side::None,
@@ -1374,10 +1605,10 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 "both" if name == "clear" => Side::Both,
                 _ => return None,
             };
-            one(if name == "float" {
-                Decl::Float(side)
+            Some(if name == "float" {
+                vec![Decl::Float(side), Decl::Footnote(false)]
             } else {
-                Decl::Clear(side)
+                vec![Decl::Clear(side)]
             })
         }
         "width" => one(Decl::Width(non_negative(value)?)),
@@ -1399,6 +1630,11 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             })
         }
         // ponytail: a string value draws the plain ellipsis
+        "page" => match value {
+            "auto" => one(Decl::Page(None)),
+            v if !v.is_empty() && v.chars().all(is_ident) => one(Decl::Page(Some(v.into()))),
+            _ => None,
+        },
         "text-overflow" => match value {
             "clip" => one(Decl::TextOverflow(false)),
             "ellipsis" => one(Decl::TextOverflow(true)),
@@ -1455,15 +1691,60 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "color" if value == "currentcolor" => one(Decl::Inherit("color")),
         "color" => one(Decl::Color(color(value)?)),
         "background-color" => one(Decl::Background(color(value)?)),
+        "background-image" => one(Decl::BgImage(match value {
+            "none" => None,
+            v => Some(Rc::new(bg_image(v)?)),
+        })),
+        "background-size" => one(Decl::BgSize(bg_size(value)?)),
+        "background-position" => one(Decl::BgPosition(bg_position(&tokens)?)),
+        "background-repeat" => one(Decl::BgRepeat(bg_repeat(value)?)),
         "background" => {
-            // Only the color part is supported; the other components reset it.
-            let c = tokens.iter().find_map(|t| color(t));
-            one(Decl::Background(c.unwrap_or(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            })))
+            // ponytail: one layer; attachment, origin and clip are skipped
+            let layer = split_top(value, |c| c == ',').pop().unwrap_or_default();
+            let (before, size) = match find_top(layer, |c| c == '/') {
+                Some(i) => (&layer[..i], Some(layer[i + 1..].trim())),
+                None => (layer, None),
+            };
+            let (mut c, mut image, mut repeat, mut position) = (None, None, None, Vec::new());
+            for t in split_ws(before) {
+                if let Some(col) = color(t) {
+                    c = Some(col);
+                } else if let Some(r) = bg_repeat(t) {
+                    repeat = Some(r);
+                } else if let Some(img) = bg_image(t) {
+                    image = Some(Rc::new(img));
+                } else if t != "none" && t != "scroll" && t != "fixed" && !t.ends_with("-box") {
+                    position.push(t);
+                }
+            }
+            let position = if position.is_empty() {
+                [Length::Percent(0.0); 2]
+            } else {
+                bg_position(&position)?
+            };
+            let size = match size {
+                Some(s) => bg_size(
+                    split_ws(s)
+                        .into_iter()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .as_str(),
+                )?,
+                None => BgSize::Fixed(Length::Auto, Length::Auto),
+            };
+            Some(vec![
+                Decl::Background(c.unwrap_or(Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                })),
+                Decl::BgImage(image),
+                Decl::BgRepeat(repeat.unwrap_or([true; 2])),
+                Decl::BgPosition(position),
+                Decl::BgSize(size),
+            ])
         }
         "font-family" => one(Decl::FontFamily(families(value)?)),
         "font-size" => one(Decl::FontSize(font_size(value)?)),
@@ -1476,8 +1757,10 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "font" => font(&tokens),
         "line-height" => one(Decl::LineHeight(line_height(value)?)),
         "text-align" => one(Decl::TextAlign(match value {
-            "left" | "start" => TextAlign::Left,
-            "right" | "end" => TextAlign::Right,
+            "start" => TextAlign::Start,
+            "end" => TextAlign::End,
+            "left" => TextAlign::Left,
+            "right" => TextAlign::Right,
             "center" => TextAlign::Center,
             "justify" => TextAlign::Justify,
             _ => return None,
@@ -1486,11 +1769,74 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             Length::Auto => None,
             l => one(Decl::TextIndent(l)),
         },
+        "direction" => one(Decl::Direction(match value {
+            "rtl" => true,
+            "ltr" => false,
+            _ => return None,
+        })),
+        "unicode-bidi" => one(Decl::BidiOverride(match value {
+            "bidi-override" | "isolate-override" => true,
+            "normal" | "embed" | "isolate" | "plaintext" => false,
+            _ => return None,
+        })),
         "text-transform" => one(Decl::TextTransform(match value {
             "none" => TextTransform::None,
             "uppercase" => TextTransform::Uppercase,
             "lowercase" => TextTransform::Lowercase,
             "capitalize" => TextTransform::Capitalize,
+            _ => return None,
+        })),
+        "columns" => {
+            let (mut count, mut width) = (None, None);
+            for t in &tokens {
+                match *t {
+                    "auto" => {}
+                    t if t.chars().all(|c| c.is_ascii_digit()) => count = Some(column_count(t)?),
+                    t => width = Some(non_negative(t).filter(|l| *l != Length::Auto)?),
+                }
+            }
+            Some(vec![Decl::ColumnCount(count), Decl::ColumnWidth(width)])
+        }
+        "column-count" => one(Decl::ColumnCount(match value {
+            "auto" => None,
+            v => Some(column_count(v)?),
+        })),
+        "column-width" => one(Decl::ColumnWidth(match value {
+            "auto" => None,
+            v => Some(non_negative(v).filter(|l| *l != Length::Auto)?),
+        })),
+        "column-rule" => {
+            let (w, s, c) = border(&tokens)?;
+            Some(vec![
+                Decl::ColumnRule(OutlinePart::Width(w)),
+                Decl::ColumnRule(OutlinePart::Style(s)),
+                Decl::ColumnRule(OutlinePart::Color(c)),
+            ])
+        }
+        "column-rule-width" => one(Decl::ColumnRule(OutlinePart::Width(border_width(value)?))),
+        "column-rule-style" => one(Decl::ColumnRule(OutlinePart::Style(border_style(value)?))),
+        "column-rule-color" => one(Decl::ColumnRule(OutlinePart::Color(border_color(value)?))),
+        "z-index" => one(Decl::ZIndex(match value {
+            "auto" => None,
+            v => Some(v.parse().ok()?),
+        })),
+        "word-spacing" => one(Decl::WordSpacing(match value {
+            "normal" => Length::Pt(0.0),
+            v => match length(v)? {
+                Length::Auto | Length::Percent(_) => return None,
+                l => l,
+            },
+        })),
+        // ponytail: break-word counts as anywhere for min-content too, so tables shrink around long URLs
+        "overflow-wrap" | "word-wrap" => one(Decl::WordBreak(match value {
+            "normal" => None,
+            "anywhere" | "break-word" => Some(false),
+            _ => return None,
+        })),
+        "word-break" => one(Decl::WordBreak(match value {
+            "normal" | "keep-all" => None,
+            "break-word" => Some(false),
+            "break-all" => Some(true),
             _ => return None,
         })),
         "letter-spacing" => one(Decl::LetterSpacing(match value {
@@ -1500,16 +1846,49 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 l => l,
             },
         })),
-        "text-decoration" | "text-decoration-line" => {
+        "text-decoration" => {
             let mut d = Decoration::default();
             for t in &tokens {
-                match *t {
-                    "underline" => d.underline = true,
-                    "line-through" => d.line_through = true,
-                    _ => {}
+                if let Some(c) = color(t) {
+                    d.color = Some(c);
+                } else if let Some(st) = decoration_style(t) {
+                    d.style = st;
+                } else {
+                    match *t {
+                        "underline" => d.underline = true,
+                        "line-through" => d.line_through = true,
+                        "overline" => d.overline = true,
+                        _ => {}
+                    }
                 }
             }
             one(Decl::Decoration(d))
+        }
+        "text-decoration-line" => {
+            let lines = ["underline", "line-through", "overline"].map(|l| tokens.contains(&l));
+            one(Decl::DecorationLine(lines))
+        }
+        "text-decoration-style" => one(Decl::DecorationStyle(decoration_style(value)?)),
+        "text-decoration-color" if value == "currentcolor" => one(Decl::DecorationColor(None)),
+        "text-decoration-color" => one(Decl::DecorationColor(Some(color(value)?))),
+        "text-shadow" => {
+            if value == "none" {
+                return one(Decl::TextShadow(None));
+            }
+            // ponytail: blur is ignored; each shadow is a sharp copy of the text
+            let shadows: Vec<([Length; 2], Option<Color>)> = split_top(value, |c| c == ',')
+                .into_iter()
+                .map(|one| {
+                    let parts = split_ws(one.trim());
+                    let lengths: Vec<Length> = parts.iter().filter_map(|t| length(t)).collect();
+                    let colors: Vec<Color> = parts.iter().filter_map(|t| color(t)).collect();
+                    let ok = (2..=3).contains(&lengths.len())
+                        && colors.len() <= 1
+                        && lengths.len() + colors.len() == parts.len();
+                    ok.then(|| ([lengths[0], lengths[1]], colors.first().copied()))
+                })
+                .collect::<Option<_>>()?;
+            one(Decl::TextShadow(Some(Rc::from(shadows))))
         }
         "hyphens" | "-webkit-hyphens" => one(Decl::Hyphens(match value {
             "none" => Hyphens::None,
@@ -1593,8 +1972,14 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 .iter()
                 .find_map(|t| list_style(t))
                 .unwrap_or(ListStyle::Disc);
-            one(Decl::ListStyle(t))
+            let inside = tokens.contains(&"inside");
+            Some(vec![Decl::ListStyle(t), Decl::ListInside(inside)])
         }
+        "list-style-position" => one(Decl::ListInside(match value {
+            "inside" => true,
+            "outside" => false,
+            _ => return None,
+        })),
         "flex-direction" => one(Decl::FlexDirection(flex_direction(value)?)),
         "flex-wrap" => one(Decl::FlexWrap(flex_wrap(value)?)),
         "flex-flow" => {
@@ -1661,6 +2046,32 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         }
         "grid-template-columns" => one(Decl::GridColumns(Rc::new(grid_template(value)?))),
         "grid-column" => one(Decl::GridColumn(grid_placement(value)?)),
+        "grid-template-rows" => one(Decl::GridRows(Rc::new(grid_template(value)?))),
+        "grid-row" => one(Decl::GridRow(grid_placement(value)?)),
+        "grid-template-areas" => one(Decl::GridAreas(grid_areas(value)?)),
+        "grid-area" => {
+            let parts: Vec<&str> = value.split('/').map(str::trim).collect();
+            match parts.as_slice() {
+                ["auto"] => Some(vec![
+                    Decl::GridArea(None),
+                    Decl::GridRow(GridPlacement::default()),
+                    Decl::GridColumn(GridPlacement::default()),
+                ]),
+                [name] if name.chars().all(is_ident) && name.parse::<i32>().is_err() => {
+                    Some(vec![Decl::GridArea(Some(Rc::from(*name)))])
+                }
+                // Row start, column start, row end, column end.
+                [rs, rest @ ..] if rest.len() <= 3 => {
+                    let at = |i: usize| rest.get(i).copied().unwrap_or("auto");
+                    Some(vec![
+                        Decl::GridArea(None),
+                        Decl::GridRow(grid_placement(&format!("{rs} / {}", at(1)))?),
+                        Decl::GridColumn(grid_placement(&format!("{} / {}", at(0), at(2)))?),
+                    ])
+                }
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -1706,9 +2117,10 @@ fn flex_basis(v: &str) -> Option<Length> {
     }
 }
 
+/// `normal` is `Auto`: none in flex and grid, 1em between columns.
 fn gap(v: &str) -> Option<Length> {
     match v {
-        "normal" => Some(Length::Pt(0.0)),
+        "normal" => Some(Length::Auto),
         _ => non_negative(v).filter(|l| *l != Length::Auto),
     }
 }
@@ -1790,6 +2202,37 @@ fn track_size(v: &str) -> Option<TrackSize> {
     }
 }
 
+/// Most cells `grid-template-areas` may name.
+const MAX_AREA_CELLS: usize = 10_000;
+
+/// `none`, or quoted rows of cell names of equal length; `.` cells are unnamed.
+fn grid_areas(v: &str) -> Option<Option<GridAreas>> {
+    if v.trim() == "none" {
+        return Some(None);
+    }
+    let mut rows = Vec::new();
+    let mut rest = v.trim();
+    while !rest.is_empty() {
+        let q = rest.chars().next()?;
+        if q != '"' && q != '\'' {
+            return None;
+        }
+        let end = rest.get(1..)?.find(q)? + 1;
+        let row: Vec<String> = rest
+            .get(1..end)?
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        rest = rest.get(end + 1..)?.trim_start();
+        rows.push(row);
+    }
+    let cols = rows.first()?.len();
+    let ok = cols > 0
+        && rows.iter().all(|r| r.len() == cols)
+        && rows.len().saturating_mul(cols) <= MAX_AREA_CELLS;
+    ok.then(|| Some(Rc::from(rows)))
+}
+
 fn grid_placement(v: &str) -> Option<GridPlacement> {
     let line = |t: &str| t.trim().parse::<i32>().ok().filter(|n| *n != 0);
     let span = |t: &str| {
@@ -1835,8 +2278,14 @@ fn longhands(name: &str) -> Vec<&'static str> {
             "line-height",
             "font-family",
         ],
-        "background" => vec!["background-color"],
-        "list-style" => vec!["list-style-type"],
+        "background" => vec![
+            "background-color",
+            "background-image",
+            "background-size",
+            "background-position",
+            "background-repeat",
+        ],
+        "list-style" => vec!["list-style-type", "list-style-position"],
         "page-break-before" => vec!["break-before"],
         "page-break-after" => vec!["break-after"],
         "page-break-inside" => vec!["break-inside"],
@@ -1924,8 +2373,12 @@ fn border_style(v: &str) -> Option<BorderStyle> {
         "none" | "hidden" => BorderStyle::None,
         "dashed" => BorderStyle::Dashed,
         "dotted" => BorderStyle::Dotted,
-        // ponytail: double and the 3D styles draw solid
-        "solid" | "double" | "groove" | "ridge" | "inset" | "outset" => BorderStyle::Solid,
+        "solid" => BorderStyle::Solid,
+        "double" => BorderStyle::Double,
+        "groove" => BorderStyle::Groove,
+        "ridge" => BorderStyle::Ridge,
+        "inset" => BorderStyle::Inset,
+        "outset" => BorderStyle::Outset,
         _ => return None,
     })
 }
@@ -2172,7 +2625,46 @@ pub fn color(v: &str) -> Option<Color> {
             a: channel(a, 1.0)?,
         });
     }
-    // ponytail: hsl() unsupported
+    if let Some(args) = v.strip_prefix("hsla(").or_else(|| v.strip_prefix("hsl(")) {
+        let parts: Vec<&str> = args
+            .strip_suffix(')')?
+            .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let (h, s, l, a) = match parts.as_slice() {
+            [h, s, l] => (*h, *s, *l, "1"),
+            [h, s, l, a] => (*h, *s, *l, *a),
+            _ => return None,
+        };
+        let hue = match number(h)? {
+            (n, "" | "deg") => n,
+            (n, "turn") => n * 360.0,
+            (n, "rad") => n.to_degrees(),
+            _ => return None,
+        };
+        let pct = |p: &str| match number(p)? {
+            (n, "%" | "") => Some((n / 100.0).clamp(0.0, 1.0)),
+            _ => None,
+        };
+        let (sat, light) = (pct(s)?, pct(l)?);
+        let alpha = match number(a)? {
+            (n, "%") => n / 100.0,
+            (n, "") => n,
+            _ => return None,
+        };
+        // CSS Color 4 §7.1.
+        let f = |n: f32| {
+            let k = (n + hue.rem_euclid(360.0) / 30.0) % 12.0;
+            let c = light - sat * light.min(1.0 - light) * (k - 3.0).min(9.0 - k).clamp(-1.0, 1.0);
+            (c * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        return Some(Color {
+            r: f(0.0),
+            g: f(8.0),
+            b: f(4.0),
+            a: (alpha * 255.0).round().clamp(0.0, 255.0) as u8,
+        });
+    }
     if v == "transparent" {
         return Some(Color {
             r: 0,
@@ -2308,6 +2800,220 @@ fn calc(expr: &str) -> Option<Length> {
         Kind::Em => Length::Em(v),
         Kind::Rem => Length::Rem(v),
         Kind::Percent => Length::Percent(v),
+    })
+}
+
+/// `url(...)` or `linear-gradient(...)`.
+fn bg_image(v: &str) -> Option<BgImage> {
+    if let Some(inner) = v.strip_prefix("url(").and_then(|r| r.strip_suffix(')')) {
+        let inner = inner.trim();
+        let url = inner
+            .strip_prefix(['"', '\''])
+            .and_then(|r| r.strip_suffix(['"', '\'']))
+            .unwrap_or(inner);
+        return (!url.is_empty()).then(|| BgImage::Url(url.to_owned()));
+    }
+    // ponytail: radial, conic and repeating gradients are unsupported and drop the declaration
+    let args = v.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    let mut parts = split_top(args, |c| c == ',')
+        .into_iter()
+        .map(str::trim)
+        .peekable();
+    let first = parts.peek().copied().unwrap_or_default();
+    let dir = if let Some(to) = first.strip_prefix("to ") {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        for w in to.split_whitespace() {
+            match w {
+                "left" => x = -1.0,
+                "right" => x = 1.0,
+                "top" => y = -1.0,
+                "bottom" => y = 1.0,
+                _ => return None,
+            }
+        }
+        parts.next();
+        match (x, y) {
+            (0.0, 0.0) => return None,
+            (0.0, y) => GradientDir::Angle(if y < 0.0 { 0.0 } else { 180.0 }),
+            (x, 0.0) => GradientDir::Angle(if x < 0.0 { 270.0 } else { 90.0 }),
+            (x, y) => GradientDir::Corner(x, y),
+        }
+    } else if let Some(a) = angle(first) {
+        parts.next();
+        GradientDir::Angle(a)
+    } else {
+        GradientDir::Angle(180.0)
+    };
+    let mut stops = Vec::new();
+    for p in parts {
+        let tokens = split_ws(p);
+        let (c, rest) = tokens.split_first()?;
+        let c = color(c)?;
+        if rest.is_empty() {
+            stops.push((c, None));
+        }
+        // `red 10% 20%` is two stops of one color.
+        for pos in rest.iter().take(2) {
+            stops.push((c, Some(length(pos).filter(|l| *l != Length::Auto)?)));
+        }
+    }
+    (stops.len() >= 2).then_some(BgImage::Linear { dir, stops })
+}
+
+/// An angle in degrees; `0` alone counts.
+fn angle(v: &str) -> Option<f32> {
+    let (n, unit) = number(v)?;
+    match unit {
+        "deg" => Some(n),
+        "grad" => Some(n * 0.9),
+        "rad" => Some(n.to_degrees()),
+        "turn" => Some(n * 360.0),
+        "" if n == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
+fn bg_size(v: &str) -> Option<BgSize> {
+    let size = |t: &str| match t {
+        "auto" => Some(Length::Auto),
+        t => non_negative(t),
+    };
+    match split_ws(v).as_slice() {
+        ["cover"] => Some(BgSize::Cover),
+        ["contain"] => Some(BgSize::Contain),
+        [w] => Some(BgSize::Fixed(size(w)?, Length::Auto)),
+        [w, h] => Some(BgSize::Fixed(size(w)?, size(h)?)),
+        _ => None,
+    }
+}
+
+/// `left top`, `center`, `20% 1em` and the like as offsets across and down.
+/// ponytail: no edge offsets like `right 10px bottom 5px`
+fn bg_position(tokens: &[&str]) -> Option<[Length; 2]> {
+    let key = |t: &str| match t {
+        "left" => Some((Length::Percent(0.0), 1)),
+        "top" => Some((Length::Percent(0.0), 2)),
+        "right" => Some((Length::Percent(100.0), 1)),
+        "bottom" => Some((Length::Percent(100.0), 2)),
+        "center" => Some((Length::Percent(50.0), 0)),
+        _ => None,
+    };
+    let one = |t: &str| -> Option<(Length, u8)> {
+        let (l, axis) = match key(t) {
+            Some(k) => k,
+            None => (length(t).filter(|l| *l != Length::Auto)?, 0),
+        };
+        // 1 across, 2 down, 0 either.
+        Some((l, axis))
+    };
+    match tokens {
+        [a] => {
+            let (l, axis) = one(a)?;
+            Some(if axis == 2 {
+                [Length::Percent(50.0), l]
+            } else {
+                [l, Length::Percent(50.0)]
+            })
+        }
+        [a, b] => {
+            let ((la, xa), (lb, xb)) = (one(a)?, one(b)?);
+            if xa == 2 || xb == 1 {
+                (xa != 1 && xb != 2).then_some([lb, la])
+            } else {
+                Some([la, lb])
+            }
+        }
+        _ => None,
+    }
+}
+
+fn bg_repeat(v: &str) -> Option<[bool; 2]> {
+    match split_ws(v).as_slice() {
+        ["repeat"] => Some([true, true]),
+        ["no-repeat"] => Some([false, false]),
+        ["repeat-x"] => Some([true, false]),
+        ["repeat-y"] => Some([false, true]),
+        [a, b] => {
+            let r = |t: &str| match t {
+                "repeat" | "space" | "round" => Some(true),
+                "no-repeat" => Some(false),
+                _ => None,
+            };
+            Some([r(a)?, r(b)?])
+        }
+        _ => None,
+    }
+}
+
+/// Parses the body of an `@font-face` rule; `None` without a family or a source.
+fn font_face(body: &str) -> Option<FontFace> {
+    let mut face = FontFace::default();
+    let unquote = |v: &str| {
+        let v = v.trim();
+        v.strip_prefix(['"', '\''])
+            .and_then(|r| r.strip_suffix(['"', '\'']))
+            .unwrap_or(v)
+            .to_owned()
+    };
+    for decl in split_top(body, |c| c == ';') {
+        let Some((name, value)) = decl.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        let lower = value.to_ascii_lowercase();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "font-family" => face.family = unquote(value).to_lowercase(),
+            "src" => {
+                for source in split_top(value, |c| c == ',') {
+                    let source = source.trim();
+                    let low = source.to_ascii_lowercase();
+                    // Only TrueType files can be read.
+                    if ["woff", "embedded-opentype", "svg"].iter().any(|f| {
+                        low.contains(&format!("format(\"{f}"))
+                            || low.contains(&format!("format('{f}"))
+                    }) {
+                        continue;
+                    }
+                    let Some(start) = low.find("url(") else {
+                        continue;
+                    };
+                    let inner = source.get(start + 4..).unwrap_or_default();
+                    let end = inner.find(')').unwrap_or(inner.len());
+                    let url = unquote(inner.get(..end).unwrap_or_default());
+                    if !url.is_empty() {
+                        face.src.push(url);
+                    }
+                }
+            }
+            "font-weight" => {
+                let first = lower.split_whitespace().next().unwrap_or_default();
+                face.weight = match font_weight(first) {
+                    Some(FontWeight::Abs(w)) => Some(w),
+                    _ => None,
+                };
+            }
+            "font-style" => face.italic = Some(lower != "normal"),
+            _ => {}
+        }
+    }
+    (!face.family.is_empty() && !face.src.is_empty()).then_some(face)
+}
+
+/// Columns past this many are dropped.
+const MAX_COLUMNS: u32 = 1000;
+
+fn column_count(v: &str) -> Option<u32> {
+    let n: u32 = v.parse().ok()?;
+    (n >= 1).then_some(n.min(MAX_COLUMNS))
+}
+
+fn decoration_style(v: &str) -> Option<DecorationStyle> {
+    Some(match v {
+        "solid" | "wavy" => DecorationStyle::Solid,
+        "double" => DecorationStyle::Double,
+        "dotted" => DecorationStyle::Dotted,
+        "dashed" => DecorationStyle::Dashed,
+        _ => return None,
     })
 }
 
@@ -2581,6 +3287,66 @@ mod tests {
         assert_eq!(length(&deep), None);
     }
 
+    #[test]
+    fn backgrounds() {
+        let d = decls("background: #fff URL('Img/A.png') no-repeat right top / 50% auto");
+        assert_eq!(
+            d,
+            [
+                Decl::Background(Color {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: 255
+                }),
+                Decl::BgImage(Some(Rc::new(BgImage::Url("Img/A.png".into())))),
+                Decl::BgRepeat([false, false]),
+                Decl::BgPosition([Length::Percent(100.0), Length::Percent(0.0)]),
+                Decl::BgSize(BgSize::Fixed(Length::Percent(50.0), Length::Auto)),
+            ]
+        );
+        assert_eq!(
+            decls("background-position: bottom; background-size: cover"),
+            [
+                Decl::BgPosition([Length::Percent(50.0), Length::Percent(100.0)]),
+                Decl::BgSize(BgSize::Cover)
+            ]
+        );
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let Some(BgImage::Linear { dir, stops }) =
+            bg_image("linear-gradient(to left top, red 10% 20%, rgb(0, 0, 255))")
+        else {
+            panic!()
+        };
+        assert_eq!(dir, GradientDir::Corner(-1.0, -1.0));
+        assert_eq!(stops.len(), 3);
+        assert_eq!(stops[1], (red, Some(Length::Percent(20.0))));
+        assert_eq!(
+            bg_image("linear-gradient(.25turn, red, blue)").map(|b| match b {
+                BgImage::Linear { dir, .. } => dir,
+                BgImage::Url(_) => GradientDir::Angle(-1.0),
+            }),
+            Some(GradientDir::Angle(90.0))
+        );
+        for bad in [
+            "linear-gradient(red)",
+            "linear-gradient(to nowhere, red, blue)",
+            "radial-gradient(red, blue)",
+            "url()",
+        ] {
+            assert_eq!(bg_image(bad), None, "{bad}");
+        }
+        assert_eq!(
+            decls("background-position: left left; background-repeat: sideways"),
+            []
+        );
+    }
+
     fn decls(block: &str) -> Vec<Decl> {
         let mut out = Vec::new();
         parse_decls(block, &mut out);
@@ -2772,6 +3538,12 @@ mod tests {
         assert_eq!(color("#abc"), c(0xaa, 0xbb, 0xcc, 255));
         assert_eq!(color("#11223380"), c(0x11, 0x22, 0x33, 0x80));
         assert_eq!(color("rgb(255, 0, 50%)"), c(255, 0, 128, 255));
+        assert_eq!(color("hsl(0, 100%, 50%)"), c(255, 0, 0, 255));
+        assert_eq!(color("hsl(120deg 100% 25%)"), c(0, 128, 0, 255));
+        assert_eq!(color("hsla(240, 100%, 50%, .5)"), c(0, 0, 255, 128));
+        assert_eq!(color("hsl(-.5turn 50% 50% / 25%)"), c(64, 191, 191, 64));
+        assert_eq!(color("hsl(30, 0%, 100%)"), c(255, 255, 255, 255));
+        assert_eq!(color("hsl(1x, 0%, 0%)"), None);
         assert_eq!(color("rgba(0 0 0 / 0.5)"), c(0, 0, 0, 128));
         assert_eq!(color("rebeccapurple"), c(0x66, 0x33, 0x99, 255));
         assert_eq!(color("#ab"), None);

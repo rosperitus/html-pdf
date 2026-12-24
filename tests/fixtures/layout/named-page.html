@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<meta name="description" content="A block with page: wide goes on its own pages of the @page wide size, inside a wrapper that also holds portrait content; the break-before on it makes no empty page, an empty named block makes no page, and the portrait text after it starts a new portrait page">
+<meta name="pages" content="3">
+<meta name="page-1" content="Intro">
+<meta name="page-2" content="Wide table">
+<meta name="page-3" content="Outro">
+<style>
+@page { size: 200pt 300pt; margin: 10pt }
+@page wide { size: 300pt 200pt }
+body { margin: 0; font-size: 10pt }
+.wide { page: wide; break-before: page }
+</style>
+<div class="wrap"><p>Intro</p><section class="wide"><p>Wide table</p></section><div class="wide"></div><p>Outro</p></div>

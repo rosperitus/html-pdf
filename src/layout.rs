@@ -6,10 +6,11 @@ mod flex;
 mod table;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::css::{
-    BorderStyle, Break, Color, Display, Hyphens, Length, LineHeight, ListStyle, Position, Side,
-    TextAlign, TextTransform, WhiteSpace,
+    BorderStyle, Break, Color, DecorationStyle, Display, Hyphens, Length, LineHeight, ListStyle,
+    Position, Side, TextAlign, TextTransform, WhiteSpace,
 };
 use crate::font::{Font, KernCache};
 use crate::html::{Dom, NodeData};
@@ -19,6 +20,9 @@ use crate::style::{Size, Style};
 
 /// Loads the bytes behind an `<img src>` that is not a `data:` URI, or a stylesheet `href`.
 pub type Resolve<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
+
+/// Horizontal and vertical radius of each corner, clockwise from the top left.
+pub type Radii = [[f32; 2]; 4];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
@@ -40,6 +44,8 @@ pub enum Item {
         /// Points after each character.
         letter_spacing: f32,
         text: String,
+        /// The DOM node the text belongs to; `None` for decoration such as shadows.
+        node: Option<usize>,
     },
     /// Index into [`Layout::images`]; `y` is the top edge.
     Image {
@@ -49,9 +55,11 @@ pub enum Item {
         h: f32,
         image: usize,
         /// Corner radii it is clipped to.
-        radii: [f32; 4],
+        radii: Radii,
         /// Opacity, 255 opaque.
         alpha: u8,
+        /// The element drawn: `img`, `svg` or one with `content: url()`.
+        node: Option<usize>,
     },
     /// A rectangle with rounded corners: top-left, top-right, bottom-right,
     /// bottom-left radii. With `ring` (border widths top, right, bottom,
@@ -61,7 +69,7 @@ pub enum Item {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: Radii,
         color: Color,
         ring: Option<[f32; 4]>,
         /// A box-shadow layer: ink that never adds a page of its own.
@@ -83,17 +91,35 @@ pub enum Item {
         w: f32,
         h: f32,
         href: String,
+        /// The `<a>` element.
+        node: usize,
     },
     /// Top of an element with an `id`, a target for `#id` links.
     Anchor {
         y: f32,
         id: String,
     },
+    /// Top of an element with `string-set`: `name` takes `value` from here on.
+    Mark {
+        y: f32,
+        name: String,
+        value: String,
+    },
     /// Top of an `h1`–`h6`, an entry in the document outline.
     Heading {
         y: f32,
         level: u8,
         text: String,
+    },
+    /// A `background-image` painted inside a rounded rectangle.
+    Background {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: Radii,
+        fill: Fill,
+        alpha: u8,
     },
     /// Items up to the matching [`Item::Unclip`] show only inside this
     /// rounded rectangle: the padding box of an `overflow: hidden` block.
@@ -102,9 +128,48 @@ pub enum Item {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: Radii,
     },
     Unclip,
+    /// Where the call of footnote `note` is; the note goes to the bottom
+    /// of this page. Draws nothing.
+    Note {
+        y: f32,
+        note: usize,
+    },
+}
+
+/// What a [`Item::Background`] is painted with; coordinates are absolute.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fill {
+    /// Image tiles of this rectangle, repeated across and down where set.
+    Image {
+        image: usize,
+        tile: [f32; 4],
+        repeat: [bool; 2],
+    },
+    /// A gradient from the line's start to its end; stop positions from 0 to 1.
+    Linear {
+        line: [f32; 4],
+        stops: Rc<[(f32, Color)]>,
+    },
+}
+
+impl Fill {
+    fn shift(&mut self, dx: f32, dy: f32) {
+        match self {
+            Fill::Image { tile, .. } => {
+                tile[0] += dx;
+                tile[1] += dy;
+            }
+            Fill::Linear { line, .. } => {
+                line[0] += dx;
+                line[1] += dy;
+                line[2] += dx;
+                line[3] += dy;
+            }
+        }
+    }
 }
 
 impl Item {
@@ -125,7 +190,15 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
-            Item::Anchor { y, .. } | Item::Heading { y, .. } => *y += dy,
+            Item::Background { x, y, fill, .. } => {
+                *x += dx;
+                *y += dy;
+                fill.shift(dx, dy);
+            }
+            Item::Anchor { y, .. }
+            | Item::Heading { y, .. }
+            | Item::Mark { y, .. }
+            | Item::Note { y, .. } => *y += dy,
             Item::Unclip => {}
         }
     }
@@ -140,10 +213,12 @@ impl Item {
             | Item::Round { color, .. }
             | Item::Text { color, .. }
             | Item::Dashed { color, .. } => scale(&mut color.a),
-            Item::Image { alpha, .. } => scale(alpha),
+            Item::Image { alpha, .. } | Item::Background { alpha, .. } => scale(alpha),
             Item::Link { .. }
             | Item::Anchor { .. }
             | Item::Heading { .. }
+            | Item::Mark { .. }
+            | Item::Note { .. }
             | Item::Clip { .. }
             | Item::Unclip => {}
         }
@@ -203,6 +278,9 @@ pub fn layout_from(
         images: Vec::new(),
         image_ids: HashMap::new(),
         ordinal: 0,
+        inside_marker: None,
+        notes: Vec::new(),
+        atomic_depth: 0,
         page_h: page_height,
         first_top,
         width,
@@ -234,6 +312,7 @@ pub fn layout_from(
         }
         cx.absolute(p, page);
     }
+    cx.place_notes(flow.y + flow.collapsed());
     if cx.floats.is_empty() && cx.positioned.is_empty() {
         return Layout {
             items: cx.items,
@@ -250,27 +329,49 @@ pub fn layout_from(
 
 /// `items` in painting order: floats over the backgrounds of the blocks
 /// they overlap, and positioned boxes over everything.
-fn paint_order(items: Vec<Item>, floats: &[FloatBox], positioned: &[(usize, usize)]) -> Vec<Item> {
+fn paint_order(
+    items: Vec<Item>,
+    floats: &[FloatBox],
+    positioned: &[(usize, usize, Option<i32>)],
+) -> Vec<Item> {
     if floats.is_empty() && positioned.is_empty() {
         return items;
     }
-    let mut layer = vec![0u8; items.len()];
-    let floats = floats.iter().map(|f| (f.items, 1));
-    let positioned = positioned.iter().map(|&r| (r, 2));
-    for ((a, b), l) in floats.chain(positioned) {
+    // Layer, then z-index within it: in-flow 0, floats 1, positioned 2;
+    // a negative z-index goes under the in-flow content.
+    let mut layer = vec![(0u8, 0i32); items.len()];
+    for f in floats {
+        if let Some(slice) = layer.get_mut(f.items.0..f.items.1) {
+            slice.iter_mut().for_each(|v| *v = (*v).max((1, 0)));
+        }
+    }
+    // Inner boxes come first in the list: outer ones set their range, then
+    // inner ones with a z-index of their own override it.
+    for &(a, b, z) in positioned.iter().rev() {
         if let Some(slice) = layer.get_mut(a..b) {
             for v in slice {
-                *v = (*v).max(l);
+                *v = match z {
+                    Some(z) => (if z < 0 { 0 } else { 2 }, z),
+                    None if v.0 == 2 || v.1 < 0 => *v,
+                    None => (2, 0),
+                };
             }
         }
     }
-    let mut items: Vec<(u8, Item)> = layer.into_iter().zip(items).collect();
+    let mut items: Vec<((u8, i32), Item)> = layer.into_iter().zip(items).collect();
     items.sort_by_key(|(l, _)| *l);
     items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// Tolerance for float comparisons against page boundaries.
 const EPS: f32 = 0.01;
+
+/// Space between the content and the footnote rule, and the rule and the notes.
+const NOTE_GAP: f32 = 6.0;
+
+/// Inline blocks nested deeper than this flow as inline content, which
+/// bounds the recursion of laying each one out on its own.
+const MAX_ATOMIC_DEPTH: u32 = 32;
 
 /// Vertical position plus the adjoining margins not yet resolved (CSS 2.1 §8.3.1).
 #[derive(Default)]
@@ -287,6 +388,8 @@ struct Flow {
     first_top: f32,
     /// Top and baseline of every line placed so far, in order.
     line_tops: Vec<(f32, f32)>,
+    /// Room kept at the bottom of each page for its footnotes.
+    reserve: Vec<f32>,
 }
 
 /// Flow and output state to roll back to when content moves to the next page.
@@ -301,9 +404,50 @@ struct Mark {
     floats: usize,
     pending: usize,
     positioned: usize,
+    reserve: Vec<f32>,
 }
 
 impl Flow {
+    fn page_index(&self, y: f32) -> usize {
+        if self.paged() {
+            ((y + EPS) / self.page_h).floor().max(0.0) as usize
+        } else {
+            0
+        }
+    }
+
+    /// Room kept for footnotes on the page holding `y`.
+    fn reserved(&self, y: f32) -> f32 {
+        self.reserve.get(self.page_index(y)).copied().unwrap_or(0.0)
+    }
+
+    /// Room footnotes `h` tall take on the page holding `y`, the rule
+    /// above the first ones included.
+    fn note_room(&self, y: f32, h: f32) -> f32 {
+        if h <= 0.0 {
+            0.0
+        } else if self.reserved(y) > 0.0 {
+            h
+        } else {
+            h + 2.0 * NOTE_GAP
+        }
+    }
+
+    /// Keeps room for footnotes `h` tall on the page holding `y`.
+    fn keep(&mut self, y: f32, h: f32) {
+        if !self.paged() || h <= 0.0 {
+            return;
+        }
+        let room = self.note_room(y, h);
+        let p = self.page_index(y);
+        if self.reserve.len() <= p {
+            self.reserve.resize(p + 1, 0.0);
+        }
+        if let Some(r) = self.reserve.get_mut(p) {
+            *r += room;
+        }
+    }
+
     fn paged(&self) -> bool {
         self.page_h.is_finite() && self.page_h > 0.0
     }
@@ -335,7 +479,9 @@ impl Flow {
     /// Whether a box of height `h` at `top` runs past the end of its page.
     /// A box already at the top of a page never does: moving it gains nothing.
     fn crosses(&self, top: f32, h: f32) -> bool {
-        self.paged() && !self.at_page_top(top) && top + h > self.next_page(top) + EPS
+        self.paged()
+            && !self.at_page_top(top)
+            && top + h > self.next_page(top) - self.reserved(top) + EPS
     }
 
     /// Forced break: continue on the next page, dropping margins before it.
@@ -412,6 +558,13 @@ struct Ctx<'a> {
     image_ids: HashMap<String, Option<usize>>,
     /// Number of the list item being laid out.
     ordinal: i64,
+    /// An `inside` list marker waiting for the item's first line: the node
+    /// styling it and its text.
+    inside_marker: Option<(usize, String)>,
+    /// Footnote bodies laid out from their top-left corner, with their height.
+    notes: Vec<(Vec<Item>, f32)>,
+    /// Inline blocks being laid out inside one another.
+    atomic_depth: u32,
     page_h: f32,
     /// Where content starts on the first page.
     first_top: f32,
@@ -428,8 +581,8 @@ struct Ctx<'a> {
     floats: Vec<FloatBox>,
     /// Absolutely positioned boxes waiting for their containing block.
     pending: Vec<Pending>,
-    /// Item ranges of positioned boxes, painted last.
-    positioned: Vec<(usize, usize)>,
+    /// Item ranges of positioned boxes, painted last, with their `z-index`.
+    positioned: Vec<(usize, usize, Option<i32>)>,
     /// Where the inline content being collected starts: the static
     /// position of absolute boxes inside it.
     static_pos: (f32, f32),
@@ -490,6 +643,19 @@ struct Piece {
     edge: Option<(bool, f32)>,
     /// How far `vertical-align` raises the baseline.
     rise: f32,
+    /// `text` is a `leader()` pattern, repeated over the line's free room.
+    leader: bool,
+    /// An `inline-block` laid out on its own.
+    atomic: Option<Box<Atomic>>,
+}
+
+/// An `inline-block`: its items from its top-left corner, width, height
+/// and baseline below its top.
+struct Atomic {
+    items: Vec<Item>,
+    w: f32,
+    h: f32,
+    baseline: f32,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -537,6 +703,7 @@ impl<'a> Ctx<'a> {
             floats: self.floats.len(),
             pending: self.pending.len(),
             positioned: self.positioned.len(),
+            reserve: flow.reserve.clone(),
         }
     }
 
@@ -551,6 +718,7 @@ impl<'a> Ctx<'a> {
         self.floats.truncate(m.floats);
         self.pending.truncate(m.pending);
         self.positioned.truncate(m.positioned);
+        flow.reserve.clone_from(&m.reserve);
     }
 
     /// The nearest positioned ancestor of `id`.
@@ -565,7 +733,7 @@ impl<'a> Ctx<'a> {
 
     /// Lays out the absolutely positioned box `p` in the padding box
     /// `(x, y, w, h)` of its containing block; fixed boxes go to `fixed`.
-    // ponytail: top and bottom together do not stretch an auto height; z-index is ignored
+    // ponytail: top and bottom together do not stretch an auto height; z-index orders only absolute boxes
     fn absolute(&mut self, p: Pending, cb: (f32, f32, f32, f32)) {
         let s = self.style(p.id);
         let fixed = s.position == Position::Fixed;
@@ -619,7 +787,13 @@ impl<'a> Ctx<'a> {
         };
         let start = self.items.len();
         let outer = self.flex_item.take();
-        self.block(p.id, x, mw, &mut sub);
+        // A percentage width resolves against the containing block.
+        let bw = if matches!(s.width, Size::Percent(_)) {
+            cw
+        } else {
+            mw
+        };
+        self.block(p.id, x, bw, &mut sub);
         self.flex_item = outer;
         if let (None, Some(b)) = (t, b) {
             let bottom = sub.y + sub.collapsed().max(0.0);
@@ -637,7 +811,7 @@ impl<'a> Ctx<'a> {
             self.positioned.retain(|r| r.0 < start);
             self.floats.retain(|f| f.items.0 < start);
         } else {
-            self.positioned.push((start, self.items.len()));
+            self.positioned.push((start, self.items.len(), s.z_index));
         }
     }
 
@@ -665,7 +839,10 @@ impl<'a> Ctx<'a> {
         let s = self.style(id);
         let avoids = s.new_context.contains(&true)
             || matches!(s.display, Display::Table | Display::Flex | Display::Grid)
-            || self.dom.element(id).is_some_and(|e| e.tag == "img");
+            || self
+                .dom
+                .element(id)
+                .is_some_and(|e| e.tag == "img" || e.tag == "svg");
         if self.floats.is_empty() || !avoids || s.position == Position::Absolute {
             return (x, w);
         }
@@ -727,18 +904,168 @@ impl<'a> Ctx<'a> {
 
     /// Places the float `id` in the content box at `x`, `w` wide: as high as
     /// the content so far allows, beside earlier floats if it fits there.
-    fn float_box(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+    /// Lays out the children of `id` in balanced columns (CSS Multi-column
+    /// 1), in a content box at `x`, `w` wide; false when one column it is.
+    /// Content too long for the rest of the page fills columns as tall as
+    /// that room, then sets of them as tall on the next pages.
+    /// ponytail: those later sets leave the rest of their page empty, the last
+    /// set is not balanced, and a box split between columns draws its
+    /// background in the first one only
+    fn multicol(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) -> bool {
         let s = self.style(id);
-        let left = s.float == Side::Left;
+        let gap = match s.flex.column_gap {
+            Size::Pt(v) => v,
+            Size::Percent(p) => p * w / 100.0,
+            Size::Auto => s.font_size,
+        }
+        .max(0.0);
+        // CSS Multi-column 1 §3.4: as many columns as fit the width, at most the count.
+        let n = match s.columns {
+            (count, Some(cw)) if cw > 0.0 => {
+                let fit = ((w + gap) / (cw + gap)).floor().max(1.0) as u32;
+                count.map_or(fit, |c| c.min(fit))
+            }
+            (Some(c), _) => c,
+            _ => 1,
+        };
+        let cw = (w - gap * (n.saturating_sub(1)) as f32) / n.max(1) as f32;
+        if n < 2 || cw < 1.0 || !cw.is_finite() {
+            return false;
+        }
+        flow.resolve();
+        let mut top = flow.y;
+        let (items0, positioned0, pending0) =
+            (self.items.len(), self.positioned.len(), self.pending.len());
+        // Lays the content out in columns `colh` tall, as pages: its items and height.
+        let lay = |cx: &mut Self, colh: f32| {
+            let mut sub = Flow {
+                page_h: colh,
+                ..Flow::default()
+            };
+            // Outer floats sit at page coordinates; the columns start at 0.
+            let outer = std::mem::take(&mut cx.floats);
+            cx.children(id, 0.0, cw, &mut sub);
+            sub.resolve();
+            let items = cx.items.split_off(items0.min(cx.items.len()));
+            cx.floats = outer;
+            cx.positioned.truncate(positioned0);
+            cx.pending.truncate(pending0);
+            (items, sub.y)
+        };
+        let (_, total) = lay(self, f32::INFINITY);
+        if total <= 0.0 {
+            return true;
+        }
+        // The shortest column height that fits the content in `n` columns.
+        let fits =
+            |h: f32, end: f32| end <= h * n as f32 + EPS && ((end - EPS) / h).floor() < n as f32;
+        let (mut lo, mut hi) = (total / n as f32, total);
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0;
+            let (_, end) = lay(self, mid);
+            if fits(mid, end) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+            if hi - lo < 0.5 {
+                break;
+            }
+        }
+        // Too tall for the room left on the page: columns as tall as the room.
+        let mut colh = hi;
+        if flow.paged() {
+            let mut room = flow.next_page(top) - top;
+            if colh > room + EPS {
+                if room < flow.page_h / 3.0 {
+                    top = flow.next_page(top);
+                    room = flow.next_page(top) - top;
+                }
+                colh = room.min(colh).max(1.0);
+            }
+        }
+        let (items, end) = lay(self, colh);
+        // Column `j` of the content: its set, top and column within the set.
+        let set_top = |k: usize| {
+            if k == 0 {
+                top
+            } else {
+                flow.next_page(top) + (k - 1) as f32 * flow.page_h
+            }
+        };
+        let columns = ((end - EPS) / colh).floor().max(0.0) as usize + 1;
+        let sets = columns.div_ceil(n as usize);
+        for mut item in items {
+            let y = match &item {
+                Item::Rect { y, .. }
+                | Item::Round { y, .. }
+                | Item::Text { y, .. }
+                | Item::Image { y, .. }
+                | Item::Dashed { y, .. }
+                | Item::Link { y, .. }
+                | Item::Anchor { y, .. }
+                | Item::Mark { y, .. }
+                | Item::Note { y, .. }
+                | Item::Heading { y, .. }
+                | Item::Background { y, .. }
+                | Item::Clip { y, .. } => *y,
+                Item::Unclip => 0.0,
+            };
+            let j = ((y + EPS) / colh).floor().max(0.0) as usize;
+            let (set, col) = (j / n as usize, j % n as usize);
+            let bottom = (j + 1) as f32 * colh;
+            // Boxes running into the next column end at this one's bottom.
+            if let Item::Rect { y, h, .. }
+            | Item::Round { y, h, .. }
+            | Item::Background { y, h, .. } = &mut item
+            {
+                *h = h.min(bottom - *y).max(0.0);
+            }
+            item.shift(x + col as f32 * (cw + gap), set_top(set) - j as f32 * colh);
+            self.items.push(item);
+        }
+        let (rw, rstyle, rcolor) = s.column_rule;
+        // Height of each set: full, but the last as tall as its tallest column.
+        let set_h = |k: usize| {
+            if k + 1 < sets {
+                colh
+            } else {
+                (end - (k * n as usize) as f32 * colh).clamp(0.0, colh)
+            }
+        };
+        if rstyle != BorderStyle::None && rw > 0.0 {
+            let color = rcolor.unwrap_or(s.color);
+            for k in 0..sets {
+                let in_set = (columns - k * n as usize).min(n as usize);
+                for c in 1..in_set {
+                    let rx = x + c as f32 * (cw + gap) - (gap + rw) / 2.0;
+                    border(
+                        &mut self.items,
+                        rstyle,
+                        3,
+                        (rx, set_top(k), rw, set_h(k)),
+                        color,
+                    );
+                }
+            }
+        }
+        let last = sets.saturating_sub(1);
+        flow.y = set_top(last) + set_h(last);
+        true
+    }
+
+    /// Shrink-to-fit margin-box width of `id` in a containing block `w`
+    /// wide, or its specified width.
+    fn shrink_width(&mut self, id: usize, w: f32) -> f32 {
+        let s = self.style(id);
         let fixed = |v: Size| match v {
             Size::Pt(p) => p,
             Size::Percent(p) => p * w / 100.0,
             Size::Auto => 0.0,
         };
         let margins = fixed(s.margin[1]) + fixed(s.margin[3]);
-        // Shrink to fit, as wide as a specified width.
-        let mw = match s.width {
-            Size::Percent(p) => {
+        match s.width {
+            Size::Percent(p) if w.is_finite() => {
                 let [_, br, _, bl] = s.border_width;
                 let edges = if s.border_box {
                     0.0
@@ -750,7 +1077,147 @@ impl<'a> Ctx<'a> {
             _ => self.block_widths(id).1,
         }
         .min(w)
-        .max(0.0);
+        .max(0.0)
+    }
+
+    /// Lays out `inline-block` `id` on its own, at the origin, for a line
+    /// `avail` wide: its items, width, height and baseline.
+    fn atomic_box(&mut self, id: usize, avail: f32) -> Atomic {
+        let w = self.shrink_width(id, avail);
+        if self.measuring {
+            return Atomic {
+                items: Vec::new(),
+                w,
+                h: 0.0,
+                baseline: 0.0,
+            };
+        }
+        let mut sub = Flow {
+            page_h: f32::INFINITY,
+            ..Flow::default()
+        };
+        let (start, floats, positioned) =
+            (self.items.len(), self.floats.len(), self.positioned.len());
+        let (static_pos, link, outer) = (self.static_pos, self.link, self.flex_item.take());
+        self.atomic_depth += 1;
+        let cw = if matches!(self.style(id).width, Size::Percent(_)) && avail.is_finite() {
+            avail
+        } else {
+            w
+        };
+        self.block(id, 0.0, cw, &mut sub);
+        (self.static_pos, self.link, self.flex_item) = (static_pos, link, outer);
+        self.atomic_depth -= 1;
+        // Its floats and positioned boxes paint with it, in place.
+        self.floats.truncate(floats);
+        self.positioned.truncate(positioned);
+        let h = (sub.y + sub.collapsed()).max(0.0);
+        // The baseline of its last line, else its bottom margin edge.
+        let baseline = sub.line_tops.last().map_or(h, |l| l.1);
+        let items = self.items.split_off(start.min(self.items.len()));
+        Atomic {
+            items,
+            w,
+            h,
+            baseline,
+        }
+    }
+
+    /// Lays out footnote `id` as a block as wide as the page: its items and height.
+    /// ponytail: notes called from table cells, columns, flex or grid items and
+    /// inline blocks reserve no room, so their page's content may run over them
+    fn note_box(&mut self, id: usize) -> (Vec<Item>, f32) {
+        let mut sub = Flow {
+            page_h: f32::INFINITY,
+            ..Flow::default()
+        };
+        let (start, floats, positioned) =
+            (self.items.len(), self.floats.len(), self.positioned.len());
+        let (static_pos, link, outer) = (self.static_pos, self.link, self.flex_item.take());
+        self.atomic_depth += 1;
+        self.block(id, 0.0, self.width, &mut sub);
+        (self.static_pos, self.link, self.flex_item) = (static_pos, link, outer);
+        self.atomic_depth -= 1;
+        self.floats.truncate(floats);
+        self.positioned.truncate(positioned);
+        let h = (sub.y + sub.collapsed()).max(0.0);
+        (self.items.split_off(start.min(self.items.len())), h)
+    }
+
+    /// Puts footnote bodies at the bottom of the pages of their calls, in
+    /// call order, under a short rule; unpaged, below the content ending at `end`.
+    fn place_notes(&mut self, end: f32) {
+        const GAP: f32 = NOTE_GAP;
+        let calls: Vec<(f32, usize)> = self
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Note { y, note } => Some((*y, *note)),
+                _ => None,
+            })
+            .collect();
+        if calls.is_empty() {
+            return;
+        }
+        let paged = self.page_h.is_finite() && self.page_h > 0.0;
+        let page = |y: f32| {
+            if paged {
+                ((y + EPS) / self.page_h).floor().max(0.0)
+            } else {
+                0.0
+            }
+        };
+        let mut by_page: Vec<(f32, Vec<usize>)> = Vec::new();
+        for (y, note) in calls {
+            let p = page(y);
+            match by_page.last_mut() {
+                Some((q, notes)) if *q == p => notes.push(note),
+                _ => by_page.push((p, vec![note])),
+            }
+        }
+        for (p, notes) in by_page {
+            let total: f32 = notes
+                .iter()
+                .filter_map(|&n| self.notes.get(n))
+                .map(|n| n.1)
+                .sum();
+            // ponytail: notes taller than their page run onto the next one, over its content
+            let mut y = if paged {
+                ((p + 1.0) * self.page_h - total).max(p * self.page_h + 2.0 * GAP)
+            } else {
+                end + 2.0 * GAP
+            };
+            self.items.push(Item::Rect {
+                x: 0.0,
+                y: y - GAP,
+                w: (self.width / 3.0).max(0.0),
+                h: 0.5,
+                color: Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 255,
+                },
+            });
+            for n in notes {
+                let Some((items, h)) = self
+                    .notes
+                    .get_mut(n)
+                    .map(|n| (std::mem::take(&mut n.0), n.1))
+                else {
+                    continue;
+                };
+                self.items
+                    .extend(items.into_iter().map(|i| i.shifted(0.0, y)));
+                y += h;
+            }
+        }
+    }
+
+    fn float_box(&mut self, id: usize, x: f32, w: f32, flow: &mut Flow) {
+        let s = self.style(id);
+        let left = s.float == Side::Left;
+        let mw = self.shrink_width(id, w);
         let mut y = (flow.y + flow.collapsed()).max(self.clear_y(s.clear));
         if let Some(f) = self.floats.last() {
             y = y.max(f.top);
@@ -789,7 +1256,13 @@ impl<'a> Ctx<'a> {
         };
         let start = self.items.len();
         let outer = self.flex_item.take();
-        self.block(id, fx, mw, &mut sub);
+        // A percentage width resolves against the real containing block.
+        let cw = if matches!(s.width, Size::Percent(_)) {
+            w
+        } else {
+            mw
+        };
+        self.block(id, fx, cw, &mut sub);
         self.flex_item = outer;
         let bottom = sub.y + sub.collapsed().max(0.0);
         // An image pushed to the next page starts there.
@@ -821,11 +1294,16 @@ impl<'a> Ctx<'a> {
             let glyphs = f.measure_by(text, s.font_size, |a, ga, b, gb| {
                 self.kern(font, a, ga, b, gb)
             });
+            let words = if s.word_spacing == 0.0 {
+                0.0
+            } else {
+                s.word_spacing * text.matches(' ').count() as f32
+            };
             if s.letter_spacing == 0.0 {
-                return glyphs;
+                return glyphs + words;
             }
             let chars = text.chars().filter(|&c| c != hyphen::SHY).count();
-            glyphs + s.letter_spacing * chars as f32
+            glyphs + words + s.letter_spacing * chars as f32
         })
     }
 
@@ -871,9 +1349,11 @@ impl<'a> Ctx<'a> {
                 {
                     false
                 }
+                _ if self.style(id).footnote => false,
                 _ if self.style(id).float != Side::None => true,
                 // ponytail: an inline containing blocks becomes a block; its inline decorations are lost
-                Display::Inline | Display::InlineBlock => self.contains_block(id),
+                Display::Inline => self.contains_block(id),
+                Display::InlineBlock => false,
                 _ => true,
             },
             _ => false,
@@ -901,12 +1381,27 @@ impl<'a> Ctx<'a> {
                 .and_then(|e| e.attr(attr))
                 .and_then(|v| v.trim().parse::<i64>().ok())
         };
-        let mut ordinal = dom
-            .element(id)
-            .filter(|e| e.tag == "ol")
+        let ol = dom.element(id).filter(|e| e.tag == "ol");
+        // `reversed` counts down, from the number of items unless `start` says otherwise.
+        let step: i64 = if ol.is_some_and(|e| e.attr("reversed").is_some()) {
+            -1
+        } else {
+            1
+        };
+        let items = || {
+            let n = node
+                .children
+                .iter()
+                .filter(|&&c| {
+                    dom.element(c).is_some() && self.style(c).display == Display::ListItem
+                })
+                .count();
+            i64::try_from(n).unwrap_or(i64::MAX)
+        };
+        let mut ordinal = ol
             .and_then(|_| number(id, "start"))
-            .unwrap_or(1)
-            .saturating_sub(1);
+            .unwrap_or_else(|| if step < 0 { items() } else { 1 })
+            .saturating_sub(step);
         for &c in &node.children {
             let cs = self.style(c);
             // Text nodes share their parent's style, float included.
@@ -927,7 +1422,7 @@ impl<'a> Ctx<'a> {
                     flow.y = clear;
                 }
                 if self.style(c).display == Display::ListItem {
-                    ordinal = number(c, "value").unwrap_or(ordinal.saturating_add(1));
+                    ordinal = number(c, "value").unwrap_or(ordinal.saturating_add(step));
                 }
                 if !run.is_empty() {
                     if self.inline(id, &run, x, w, flow) {
@@ -1018,7 +1513,11 @@ impl<'a> Ctx<'a> {
         let [mt, mr, mb, mut ml] = s.margin.map(pct);
         let edges = bl + pl + pr + br;
         let avail = (cw - ml - mr - edges).max(0.0);
-        let replaced = if self.dom.element(id).is_some_and(|e| e.tag == "img") {
+        let replaced = if self
+            .dom
+            .element(id)
+            .is_some_and(|e| e.tag == "img" || e.tag == "svg")
+        {
             self.image_box(id, avail)
         } else {
             None
@@ -1100,7 +1599,7 @@ impl<'a> Ctx<'a> {
         // Reserve slots so backgrounds and borders paint under the content.
         let deco = self.items.len();
         // Geometry does not change how many items the decoration takes.
-        let reserved = decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
+        let reserved = decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2], None).len();
         for _ in 0..reserved {
             self.items.push(Item::Rect {
                 x: 0.0,
@@ -1127,6 +1626,7 @@ impl<'a> Ctx<'a> {
                 image,
                 radii: corner_radii(s.border_radius, w, h),
                 alpha: 255,
+                node: Some(id),
             });
             flow.line_tops.push((content_top, content_top + h));
         } else if is_table {
@@ -1137,13 +1637,20 @@ impl<'a> Ctx<'a> {
             self.flex(id, content_x, width, height, flow);
         } else if s.display == Display::Grid {
             self.css_grid(id, content_x, width, flow);
+        } else if s.columns != (None, None) && self.multicol(id, content_x, width, flow) {
         } else {
             let lines = flow.line_tops.len();
+            let inside = s.display == Display::ListItem && s.list_inside;
+            if inside {
+                self.inside_marker = self.marker_text(id, s, ordinal);
+            }
             self.children(id, content_x, width, flow);
+            self.inside_marker = None;
             if s.display == Display::ListItem
+                && !inside
                 && let Some(&(_, baseline)) = flow.line_tops.get(lines)
             {
-                self.marker(s, ordinal, content_x, baseline);
+                self.marker(id, s, ordinal, content_x, baseline);
             }
         }
 
@@ -1173,6 +1680,25 @@ impl<'a> Ctx<'a> {
                     id: anchor.to_owned(),
                 });
             }
+            // ponytail: counter() in string-set shows nothing; a counter in ::before shows through content()
+            for (name, parts) in self.style(id).string_set.iter().flat_map(|s| s.iter()) {
+                let mut value = String::new();
+                for part in parts {
+                    match part {
+                        crate::css::Content::Text(t) => value.push_str(t),
+                        crate::css::Content::Attr(a) => {
+                            value.push_str(el.attr(a).unwrap_or_default())
+                        }
+                        crate::css::Content::Own => self.text_content(id, &mut value),
+                        _ => {}
+                    }
+                }
+                self.items.push(Item::Mark {
+                    y: top,
+                    name: name.clone(),
+                    value: value.split_whitespace().collect::<Vec<_>>().join(" "),
+                });
+            }
             if let Some(level) = heading_level(&el.tag) {
                 let mut text = String::new();
                 self.text_content(id, &mut text);
@@ -1188,23 +1714,19 @@ impl<'a> Ctx<'a> {
         }
 
         let (bx, bw, bh) = (x + ml, bl + pl + width + pr + br, bottom - top);
-        let rects = decor(s, (bx, top, bw, bh), [false; 2]);
+        let img = self.background_image(s);
+        let rects = decor(s, (bx, top, bw, bh), [false; 2], img);
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
         }
         if clips {
-            let [tl, tr, br_, bl_] = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+            let [tl, tr, br_, bl_] = if s.rounded() {
                 corner_radii(s.border_radius, bw, bh)
             } else {
-                [0.0; 4]
+                [[0.0; 2]; 4]
             };
             // The padding box: radii shrink by the border widths.
-            let radii = [
-                (tl - bt.max(bl)).max(0.0),
-                (tr - bt.max(br)).max(0.0),
-                (br_ - bb.max(br)).max(0.0),
-                (bl_ - bb.max(bl)).max(0.0),
-            ];
+            let radii = inner_radii([tl, tr, br_, bl_], [bt, br, bb, bl]);
             if let Some(slot) = self.items.get_mut(clip_at) {
                 *slot = Item::Clip {
                     x: bx + bl,
@@ -1266,27 +1788,60 @@ impl<'a> Ctx<'a> {
     }
 
     /// Loads an `<img>` and sizes it to fit `avail` width and the page height.
+    /// Index of the image at `src`, loaded once.
+    fn load_image(&mut self, src: &str) -> Option<usize> {
+        if let Some(known) = self.image_ids.get(src) {
+            return *known;
+        }
+        let loaded = image::data_uri(src)
+            .or_else(|| (self.resolve)(src))
+            .and_then(|bytes| image::decode(&bytes))
+            .map(|img| {
+                self.images.push(img);
+                self.images.len() - 1
+            });
+        self.image_ids.insert(src.to_owned(), loaded);
+        loaded
+    }
+
+    /// Inline `<svg>` `id` drawn as an image, once.
+    fn svg_image(&mut self, id: usize) -> Option<usize> {
+        let key = format!("\0svg{id}");
+        if let Some(known) = self.image_ids.get(&key) {
+            return *known;
+        }
+        let loaded = crate::svg::image(self.dom, id).map(|img| {
+            self.images.push(img);
+            self.images.len() - 1
+        });
+        self.image_ids.insert(key, loaded);
+        loaded
+    }
+
+    /// The `background-image` of `s` when it is a loadable URL, with its size in points.
+    fn background_image(&mut self, s: &Style) -> Option<(usize, f32, f32)> {
+        let crate::css::BgImage::Url(src) = s.background_image.as_deref()? else {
+            return None;
+        };
+        let index = self.load_image(src)?;
+        let img = self.images.get(index)?;
+        Some((index, img.width as f32 * 0.75, img.height as f32 * 0.75))
+    }
+
     fn image_box(&mut self, id: usize, avail: f32) -> Option<(usize, f32, f32)> {
         let dom = self.dom;
         let el = dom.element(id)?;
-        let src = el.attr("src")?;
-        let index = match self.image_ids.get(src) {
-            Some(known) => (*known)?,
-            None => {
-                let loaded = image::data_uri(src)
-                    .or_else(|| (self.resolve)(src))
-                    .and_then(|bytes| image::decode(&bytes))
-                    .map(|img| {
-                        self.images.push(img);
-                        self.images.len() - 1
-                    });
-                self.image_ids.insert(src.to_owned(), loaded);
-                loaded?
-            }
+        let (index, density) = if el.tag == "svg" {
+            (self.svg_image(id)?, 1.0)
+        } else {
+            image_sources(dom, id)
+                .into_iter()
+                .find_map(|(src, d)| Some((self.load_image(&src)?, d)))?
         };
         let img = self.images.get(index)?;
-        // Pixels are CSS px.
-        let (nw, nh) = (img.width as f32 * 0.75, img.height as f32 * 0.75);
+        // Pixels are CSS px; a 2x image is half as many px.
+        let px = 0.75 / density;
+        let (nw, nh) = (img.width as f32 * px, img.height as f32 * px);
         let s = self.style(id);
         let attr = |name: &str| {
             let v: f32 = el.attr(name)?.trim().trim_end_matches("px").parse().ok()?;
@@ -1320,11 +1875,29 @@ impl<'a> Ctx<'a> {
     }
 
     /// List marker, ending where the item's content starts (outside position).
-    fn marker(&mut self, s: &Style, ordinal: i64, content_x: f32, baseline: f32) {
-        let font = self.font_for(s);
-        let Some(f) = self.fonts.get(font) else {
-            return;
-        };
+    /// The marker of list item `li`: the node whose style draws it (its
+    /// `::marker`, else the item) and its text, from `content` or the list style.
+    fn marker_text(&self, li: usize, s: &Style, ordinal: i64) -> Option<(usize, String)> {
+        let dom = self.dom;
+        let marker = dom.nodes.get(li).and_then(|n| {
+            n.children
+                .iter()
+                .copied()
+                .find(|&c| dom.element(c).is_some_and(|e| e.tag == "::marker"))
+        });
+        if let Some(m) = marker {
+            let mut text = String::new();
+            for &c in dom.nodes.get(m).map_or(&[][..], |n| &n.children) {
+                if let Some(NodeData::Text(t)) = dom.nodes.get(c).map(|n| &n.data) {
+                    text.push_str(t);
+                }
+            }
+            if !text.is_empty() {
+                return Some((m, text));
+            }
+        }
+        let node = marker.unwrap_or(li);
+        let f = self.fonts.get(self.font_for(self.style(node)))?;
         let bullet = |options: &[char]| {
             let c = options
                 .iter()
@@ -1334,12 +1907,22 @@ impl<'a> Ctx<'a> {
             format!("{c} ")
         };
         let text = match s.list_style {
-            ListStyle::None => return,
+            ListStyle::None => return None,
             ListStyle::Disc => bullet(&['•', '·']),
             ListStyle::Circle => bullet(&['◦', '○', '•']),
             ListStyle::Square => bullet(&['▪', '■', '•']),
             numeric => format!("{}. ", counter_text(ordinal, numeric)),
         };
+        Some((node, text))
+    }
+
+    /// Draws the `outside` marker of `li`, ending where its content starts.
+    fn marker(&mut self, li: usize, s: &Style, ordinal: i64, content_x: f32, baseline: f32) {
+        let Some((node, text)) = self.marker_text(li, s, ordinal) else {
+            return;
+        };
+        let s = self.style(node);
+        let font = self.font_for(s);
         let width = self.measure(font, &text, s);
         self.items.push(Item::Text {
             x: content_x - width,
@@ -1347,9 +1930,10 @@ impl<'a> Ctx<'a> {
             font,
             size: s.font_size,
             color: s.color,
-            word_spacing: 0.0,
+            word_spacing: s.word_spacing,
             letter_spacing: s.letter_spacing,
             text,
+            node: Some(node),
         });
     }
 
@@ -1392,8 +1976,15 @@ impl<'a> Ctx<'a> {
                     link,
                     edge: None,
                     rise,
+                    leader: false,
+                    atomic: None,
                 };
                 let t = transform(t, s.text_transform, *prev_space);
+                let t = if crate::bidi::has_rtl(&t) {
+                    std::borrow::Cow::Owned(crate::bidi::arabic_forms(&t))
+                } else {
+                    t
+                };
                 for c in t.chars() {
                     // A character the font lacks starts a run in one that has it.
                     if !c.is_whitespace() {
@@ -1447,9 +2038,80 @@ impl<'a> Ctx<'a> {
                     piece: Some(out.len()),
                 });
             }
+            NodeData::Element(_) if s.footnote && s.display != Display::None => {
+                if self.measuring || self.atomic_depth >= MAX_ATOMIC_DEPTH {
+                    return;
+                }
+                let note = self.note_box(id);
+                self.notes.push(note);
+                let atomic = Atomic {
+                    items: vec![Item::Note {
+                        y: 0.0,
+                        note: self.notes.len() - 1,
+                    }],
+                    w: 0.0,
+                    h: 0.0,
+                    baseline: 0.0,
+                };
+                out.push(Piece {
+                    node: id,
+                    text: String::new(),
+                    font: 0,
+                    bg: None,
+                    brk: false,
+                    image: None,
+                    link: None,
+                    edge: None,
+                    rise: 0.0,
+                    leader: false,
+                    atomic: Some(Box::new(atomic)),
+                });
+            }
+            // ponytail: past MAX_ATOMIC_DEPTH nested inline blocks the inner ones flow as inline
+            NodeData::Element(el)
+                if s.display == Display::InlineBlock
+                    && el.tag != "img"
+                    && el.tag != "svg"
+                    && el.tag != "br"
+                    && self.atomic_depth < MAX_ATOMIC_DEPTH =>
+            {
+                let atomic = self.atomic_box(id, avail);
+                out.push(Piece {
+                    node: id,
+                    text: String::new(),
+                    font: 0,
+                    bg,
+                    brk: false,
+                    image: None,
+                    link,
+                    edge: None,
+                    rise: rise + self.baseline_shift(id),
+                    leader: false,
+                    atomic: Some(Box::new(atomic)),
+                });
+                *prev_space = false;
+            }
+            NodeData::Element(el) if el.tag == "::leader" => {
+                let mut text = String::new();
+                self.text_content(id, &mut text);
+                out.push(Piece {
+                    node: id,
+                    text,
+                    font: self.font_for(s),
+                    bg,
+                    brk: false,
+                    image: None,
+                    link,
+                    edge: None,
+                    rise,
+                    leader: true,
+                    atomic: None,
+                });
+                *prev_space = false;
+            }
             NodeData::Element(el) if s.display != Display::None => {
                 let brk = el.tag == "br";
-                if brk || el.tag == "img" {
+                if brk || el.tag == "img" || el.tag == "svg" {
                     let image = if brk { None } else { self.image_box(id, avail) };
                     if brk || image.is_some() {
                         out.push(Piece {
@@ -1462,6 +2124,8 @@ impl<'a> Ctx<'a> {
                             link,
                             edge: None,
                             rise: rise + self.baseline_shift(id),
+                            leader: false,
+                            atomic: None,
                         });
                         *prev_space = brk;
                     }
@@ -1481,8 +2145,8 @@ impl<'a> Ctx<'a> {
                     || mr != 0.0
                     || s.box_shadow.is_some()
                     || s.outline.1 != BorderStyle::None
-                    || (s.background.is_some()
-                        && s.border_radius.iter().any(|r| *r != Size::Pt(0.0)));
+                    || s.background_image.is_some()
+                    || (s.background.is_some() && s.rounded());
                 // A boxed element draws its own background, under its text.
                 let inner_bg = match (boxed, s.background) {
                     (true, Some(_)) => None,
@@ -1498,6 +2162,8 @@ impl<'a> Ctx<'a> {
                     link,
                     edge: Some((open, width)),
                     rise,
+                    leader: false,
+                    atomic: None,
                 };
                 if boxed {
                     out.push(edge(true, ml + left));
@@ -1521,6 +2187,21 @@ impl<'a> Ctx<'a> {
         let mut prev_space = true;
         self.static_pos = (x, flow.y + flow.collapsed());
         let first_pending = self.pending.len();
+        if let Some((node, text)) = self.inside_marker.take() {
+            pieces.push(Piece {
+                node,
+                font: self.font_for(self.style(node)),
+                text,
+                bg: None,
+                brk: false,
+                image: None,
+                link: None,
+                edge: None,
+                rise: 0.0,
+                leader: false,
+                atomic: None,
+            });
+        }
         for &id in run {
             self.collect(id, None, self.link, 0.0, w, &mut prev_space, &mut pieces);
         }
@@ -1571,19 +2252,42 @@ impl<'a> Ctx<'a> {
                         if let Some((_, _, h)) = p.image {
                             return (ab.max(h + p.rise), be.max(-p.rise));
                         }
+                        if let Some(a) = &p.atomic {
+                            let (h, b) = (a.h, a.baseline);
+                            return (ab.max(b + p.rise), be.max(h - b - p.rise));
+                        }
                         let s = self.style(p.node);
                         let (a, b) = self.metrics(p.font, s.font_size, s.line_height);
                         (ab.max(a + p.rise), be.max(b - p.rise))
                     })
             })
             .collect();
+        // Heights of the footnotes called from each line.
+        let notes: Vec<f32> = lines
+            .iter()
+            .map(|line| {
+                line.atoms
+                    .iter()
+                    .filter_map(|a| pieces.get(a.piece)?.atomic.as_ref())
+                    .flat_map(|a| &a.items)
+                    .filter_map(|i| match i {
+                        Item::Note { note, .. } => self.notes.get(*note).map(|n| n.1),
+                        _ => None,
+                    })
+                    .sum()
+            })
+            .collect();
         let tops = place_lines(
             flow,
             start,
             &heights,
+            &notes,
             cs.orphans as usize,
             cs.widows as usize,
         );
+        for (top, h) in tops.iter().zip(&notes) {
+            flow.keep(*top, *h);
+        }
         // Pushing the first line to the next page moves the enclosing boxes' tops with it.
         if let Some(&first) = tops.first()
             && first != start
@@ -1612,18 +2316,35 @@ impl<'a> Ctx<'a> {
                 .filter_map(|a| pieces.get(a.piece)?.text.get(a.start..a.end))
                 .map(|t| t.matches(' ').count())
                 .sum();
+            let leaders = line
+                .atoms
+                .iter()
+                .filter(|a| pieces.get(a.piece).is_some_and(|p| p.leader))
+                .count();
+            let leader_w = free / leaders.max(1) as f32;
+            let start_side = if cs.rtl { free } else { 0.0 };
             let (offset, word_spacing) = match cs.text_align {
+                _ if leaders > 0 => (0.0, 0.0),
+                TextAlign::Start => (start_side, 0.0),
+                TextAlign::End => (free - start_side, 0.0),
                 TextAlign::Left => (0.0, 0.0),
                 TextAlign::Right => (free, 0.0),
                 TextAlign::Center => (free / 2.0, 0.0),
                 TextAlign::Justify if !line.last && spaces > 0 => (0.0, free / spaces as f32),
-                TextAlign::Justify => (0.0, 0.0),
+                TextAlign::Justify => (start_side, 0.0),
             };
             let mut pen = x + left + offset;
             for o in &mut open {
                 *o = (o.0, pen, false, self.reserve_decor(o.0), o.4);
             }
-            for group in line.atoms.chunk_by(|a, b| a.piece == b.piece) {
+            // Right-to-left text: atoms one by one in visual order, odd levels reversed.
+            let visual = self.bidi_line(&pieces, &line.atoms, cs.rtl);
+            let atoms: &[Atom] = visual.as_ref().map_or(&line.atoms, |v| &v.0);
+            for (g, group) in atoms
+                .chunk_by(|a, b| visual.is_none() && a.piece == b.piece)
+                .enumerate()
+            {
+                let reversed = visual.as_ref().is_some_and(|v| v.1.get(g) == Some(&true));
                 let (Some(first), Some(last)) = (group.first(), group.last()) else {
                     continue;
                 };
@@ -1650,6 +2371,28 @@ impl<'a> Ctx<'a> {
                     pen += width;
                     continue;
                 }
+                if p.leader {
+                    // Whole patterns, ending where the leader does, so the
+                    // text after it lines up at the right.
+                    let leader_w = first.width + leader_w;
+                    let s = self.style(p.node);
+                    let pw = self.measure(p.font, &p.text, s);
+                    if pw > 0.0 {
+                        let n = (leader_w / pw).floor().min(10_000.0) as usize;
+                        let text = p.text.repeat(n);
+                        let width = pw * n as f32;
+                        self.emit_run(p, &text, pen + leader_w - width, baseline, width, 0.0);
+                    }
+                    pen += leader_w;
+                    continue;
+                }
+                if let Some(a) = &p.atomic {
+                    let top = baseline - a.baseline;
+                    self.items
+                        .extend(a.items.iter().map(|i| i.clone().shifted(pen, top)));
+                    pen += a.w;
+                    continue;
+                }
                 if let Some((image, w, h)) = p.image {
                     self.items.push(Item::Image {
                         x: pen,
@@ -1659,6 +2402,7 @@ impl<'a> Ctx<'a> {
                         image,
                         radii: corner_radii(self.style(p.node).border_radius, w, h),
                         alpha: 255,
+                        node: Some(p.node),
                     });
                     let opacity = self.style(p.node).opacity;
                     if let Some(item) = self.items.last_mut() {
@@ -1673,7 +2417,13 @@ impl<'a> Ctx<'a> {
                 };
                 let width = group.iter().map(|a| a.width).sum::<f32>()
                     + word_spacing * text.matches(' ').count() as f32;
-                if let Some(suffix) = last.suffix {
+                if reversed {
+                    let text: String = format!("{text}{}", last.suffix.unwrap_or_default())
+                        .chars()
+                        .rev()
+                        .collect();
+                    self.emit_run(p, &text, pen, baseline, width, word_spacing);
+                } else if let Some(suffix) = last.suffix {
                     let text = format!("{text}{suffix}");
                     self.emit_run(p, &text, pen, baseline, width, word_spacing);
                 } else {
@@ -1703,6 +2453,71 @@ impl<'a> Ctx<'a> {
         true
     }
 
+    /// The atoms of a line in visual order with whether each is at an odd
+    /// (right-to-left) level; `None` for a left-to-right line without
+    /// right-to-left text, which keeps its order.
+    /// ponytail: inline box edges are reordered with the text, so a box
+    /// around right-to-left words may lose its padding and borders
+    fn bidi_line(
+        &self,
+        pieces: &[Piece],
+        atoms: &[Atom],
+        rtl: bool,
+    ) -> Option<(Vec<Atom>, Vec<bool>)> {
+        use crate::bidi::{Class, has_rtl, levels, visual_order, word_class};
+        let text = |a: &Atom| pieces.get(a.piece).and_then(|p| p.text.get(a.start..a.end));
+        let overridden = |a: &Atom| {
+            pieces.get(a.piece).is_some_and(|p| {
+                let s = self.style(p.node);
+                s.bidi_override && s.rtl
+            })
+        };
+        if !rtl
+            && !atoms
+                .iter()
+                .any(|a| text(a).is_some_and(has_rtl) || overridden(a))
+        {
+            return None;
+        }
+        let classes: Vec<Class> = atoms
+            .iter()
+            .map(|a| {
+                let Some(p) = pieces.get(a.piece) else {
+                    return Class::ON;
+                };
+                let s = self.style(p.node);
+                if p.edge.is_some()
+                    || p.atomic.is_some()
+                    || p.image.is_some()
+                    || p.leader
+                    || a.kind != Kind::Word
+                {
+                    Class::ON
+                } else if s.bidi_override {
+                    Class::from(s.rtl)
+                } else {
+                    text(a).map_or(Class::ON, word_class)
+                }
+            })
+            .collect();
+        let trailing = atoms
+            .iter()
+            .rev()
+            .take_while(|a| a.kind == Kind::Space)
+            .count();
+        let levels = levels(&classes, rtl, trailing);
+        let order = visual_order(&levels);
+        let visual = order
+            .iter()
+            .filter_map(|&i| atoms.get(i).copied())
+            .collect();
+        let odd = order
+            .iter()
+            .map(|&i| levels.get(i).is_some_and(|l| l % 2 == 1))
+            .collect();
+        Some((visual, odd))
+    }
+
     /// How far element `id`'s own `vertical-align` raises its baseline above
     /// its parent's (CSS 2.1 §10.8.1).
     fn baseline_shift(&self, id: usize) -> f32 {
@@ -1723,7 +2538,7 @@ impl<'a> Ctx<'a> {
     /// follows; returns the first.
     fn reserve_decor(&mut self, node: usize) -> usize {
         let at = self.items.len();
-        let n = decor(self.style(node), (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
+        let n = decor(self.style(node), (0.0, 0.0, 0.0, 0.0), [false; 2], None).len();
         let none = Item::Rect {
             x: 0.0,
             y: 0.0,
@@ -1764,15 +2579,17 @@ impl<'a> Ctx<'a> {
         let [bt, _, bb, _] = s.border_width;
         let top = baseline - asc * em - pad(0) - bt;
         let bottom = baseline + desc * em + pad(2) + bb;
+        let img = self.background_image(s);
         let items = decor(
             s,
             (x, top, (end - x).max(0.0), bottom - top),
             [!own_left, !closed],
+            img,
         );
         // Cutting edges never adds items, but stay inside the reservation.
         let n = items
             .len()
-            .min(decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len());
+            .min(decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2], None).len());
         if let Some(slots) = self.items.get_mut(at..at + n) {
             for (slot, item) in slots.iter_mut().zip(items) {
                 *slot = item;
@@ -1805,51 +2622,89 @@ impl<'a> Ctx<'a> {
                 color,
             });
         }
-        self.items.push(Item::Text {
-            x,
-            y: baseline,
+        let text_at = |dx: f32, dy: f32, color: Color, node: Option<usize>| Item::Text {
+            x: x + dx,
+            y: baseline + dy,
             font: p.font,
             size,
-            color: s.color,
-            word_spacing,
+            color,
+            word_spacing: word_spacing + s.word_spacing,
             letter_spacing: s.letter_spacing,
             text: text.to_owned(),
-        });
+            node,
+        };
+        // The last shadow is the lowest.
+        for &(dx, dy, color) in s.text_shadow.iter().flat_map(|t| t.iter()).rev() {
+            self.items.push(text_at(dx, dy, color, None));
+        }
+        self.items.push(text_at(0.0, 0.0, s.color, Some(p.node)));
         self.link_item(p, x, baseline - asc * em, width, (asc + desc) * em);
+        let d = s.decoration;
+        let color = d.color.unwrap_or(s.color);
         let mut line = |(offset, thickness): (f32, f32), below: bool| {
             let y = if below {
                 baseline + offset * em
             } else {
                 baseline - offset * em
             };
-            self.items.push(Item::Rect {
-                x,
-                y,
-                w: width,
-                h: thickness * em,
-                color: s.color,
-            });
+            let h = thickness * em;
+            match d.style {
+                DecorationStyle::Solid => self.items.push(Item::Rect {
+                    x,
+                    y,
+                    w: width,
+                    h,
+                    color,
+                }),
+                DecorationStyle::Double => {
+                    // Two lines a line apart, the second away from the text.
+                    let second = if below { y + 2.0 * h } else { y - 2.0 * h };
+                    for y in [y, second] {
+                        self.items.push(Item::Rect {
+                            x,
+                            y,
+                            w: width,
+                            h,
+                            color,
+                        });
+                    }
+                }
+                DecorationStyle::Dotted | DecorationStyle::Dashed => {
+                    self.items.push(Item::Dashed {
+                        x,
+                        y,
+                        w: width,
+                        h,
+                        color,
+                        dotted: d.style == DecorationStyle::Dotted,
+                    })
+                }
+            }
         };
-        if s.decoration.underline {
+        if d.underline {
             line(font.underline(), true);
         }
-        if s.decoration.line_through {
+        if d.line_through {
             line(font.strikeout(), false);
+        }
+        if d.overline {
+            let (_, thickness) = font.underline();
+            line((asc, thickness), false);
         }
     }
 
     fn link_item(&mut self, p: &Piece, x: f32, y: f32, w: f32, h: f32) {
-        let href = p
-            .link
-            .and_then(|a| self.dom.element(a))
-            .and_then(|e| e.attr("href"));
-        if let Some(href) = href {
+        let Some(a) = p.link else {
+            return;
+        };
+        if let Some(href) = self.dom.element(a).and_then(|e| e.attr("href")) {
             self.items.push(Item::Link {
                 x,
                 y,
                 w,
                 h,
                 href: href.to_owned(),
+                node: a,
             });
         }
     }
@@ -1900,6 +2755,19 @@ impl<'a> Ctx<'a> {
                 });
                 continue;
             }
+            if p.leader {
+                // At least two patterns wide; takes the room left on its line once the line is set.
+                let width = 2.0 * self.measure(p.font, &p.text, self.style(p.node));
+                atoms.push(Atom {
+                    piece: i,
+                    start: 0,
+                    end: p.text.len(),
+                    width,
+                    kind: Kind::Word,
+                    suffix: None,
+                });
+                continue;
+            }
             if let Some((_, width)) = p.edge {
                 // Glued to the words around it, like a letter.
                 atoms.push(Atom {
@@ -1908,6 +2776,17 @@ impl<'a> Ctx<'a> {
                     end: 0,
                     width,
                     kind: Kind::Word,
+                    suffix: None,
+                });
+                continue;
+            }
+            if let Some(width) = p.atomic.as_ref().map(|a| a.w) {
+                atoms.push(Atom {
+                    piece: i,
+                    start: 0,
+                    end: 0,
+                    width,
+                    kind: Kind::Image,
                     suffix: None,
                 });
                 continue;
@@ -2018,6 +2897,30 @@ impl<'a> Ctx<'a> {
                         atom = tail;
                     }
                     let width: f32 = cur.iter().map(|a| a.width).sum();
+                    // `word-break: break-all` fills the line with as much of the word as fits.
+                    let break_all = pieces
+                        .get(atom.piece)
+                        .is_some_and(|p| self.style(p.node).word_break == Some(true));
+                    if break_all
+                        && atom.kind == Kind::Word
+                        && wraps(&atom)
+                        && !cur.is_empty()
+                        && width + atom.width > avail(&lines)
+                    {
+                        let left = avail(&lines) - width;
+                        let parts =
+                            self.split_word(pieces, atom, left, room(lines.len() + 1) + EPS);
+                        if parts.len() > 1 && parts.first().is_some_and(|p| p.width <= left) {
+                            let last = parts.len() - 1;
+                            for (k, part) in parts.into_iter().enumerate() {
+                                cur.push(part);
+                                if k < last {
+                                    finish(&mut lines, std::mem::take(&mut cur), false);
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     // Lines break after spaces and around images.
                     let can_break = |before: &Atom, after: &Atom| {
                         before.kind == Kind::Space
@@ -2083,14 +2986,15 @@ impl<'a> Ctx<'a> {
                 "..."
             };
             let mark_w = self.measure(p.font, mark, s);
-            if width + atom.width + mark_w <= room + EPS || p.image.is_some() && kept.is_empty() {
+            let atomic = p.image.is_some() || p.atomic.is_some();
+            if width + atom.width + mark_w <= room + EPS || atomic && kept.is_empty() {
                 width += atom.width;
                 kept.push(atom);
                 continue;
             }
             // The longest start of this atom that fits with the mark.
             // ponytail: an image there is dropped and gets no mark
-            if p.image.is_some() || p.edge.is_some() {
+            if atomic || p.edge.is_some() {
                 break;
             }
             let text = p.text.get(atom.start..atom.end).unwrap_or_default();
@@ -2285,6 +3189,66 @@ fn roman(n: i64) -> String {
     out
 }
 
+/// Sources to try for `<img>` `id`, best first, with their pixel density:
+/// the `<source>`s of an enclosing `<picture>` whose `media` and `type` fit,
+/// then the image's own `srcset`, then its `src` (HTML §4.8.4.3).
+/// ponytail: the densest candidate wins; `sizes` is ignored and a `w`
+/// descriptor counts as 1x
+fn image_sources(dom: &Dom, id: usize) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    // Candidates of one srcset, densest first.
+    let srcset = |set: &str, out: &mut Vec<(String, f32)>| {
+        let mut list: Vec<(String, f32)> = set
+            .split(',')
+            .filter_map(|c| {
+                let mut parts = c.split_whitespace();
+                let url = parts.next()?.to_owned();
+                let d = match parts.next() {
+                    Some(x) if x.ends_with('x') => x.trim_end_matches('x').parse().ok()?,
+                    _ => 1.0,
+                };
+                (d > 0.0 && f32::is_finite(d)).then_some((url, d))
+            })
+            .collect();
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out.extend(list);
+    };
+    let picture = dom
+        .nodes
+        .get(id)
+        .and_then(|n| n.parent)
+        .filter(|&p| dom.element(p).is_some_and(|e| e.tag == "picture"));
+    if let Some(p) = picture.and_then(|p| dom.nodes.get(p)) {
+        for &c in &p.children {
+            let Some(source) = dom.element(c).filter(|e| e.tag == "source") else {
+                continue;
+            };
+            let media = source.attr("media").is_none_or(crate::css::media_matches);
+            let kind = source.attr("type").is_none_or(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "image/png" | "image/jpeg" | "image/jpg"
+                )
+            });
+            if media
+                && kind
+                && let Some(set) = source.attr("srcset")
+            {
+                srcset(set, &mut out);
+            }
+        }
+    }
+    if let Some(el) = dom.element(id) {
+        if let Some(set) = el.attr("srcset") {
+            srcset(set, &mut out);
+        }
+        if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
+            out.push((src.to_owned(), 1.0));
+        }
+    }
+    out
+}
+
 /// Tops of lines with `heights` (above, below the baseline) starting at
 /// `start`, breaking pages between lines with orphans and widows honored
 /// when that is possible (CSS Fragmentation §4.4).
@@ -2292,18 +3256,22 @@ fn place_lines(
     flow: &Flow,
     start: f32,
     heights: &[(f32, f32)],
+    notes: &[f32],
     orphans: usize,
     widows: usize,
 ) -> Vec<f32> {
     let n = heights.len();
     let h = |i: usize| heights.get(i).map_or(0.0, |(a, b)| a + b);
+    let note = |i: usize| notes.get(i).copied().unwrap_or(0.0);
     let mut tops = vec![start; n];
     // First line of the paragraph on the current page.
     let mut seg = 0;
     let mut y = start;
     let mut i = 0;
     while i < n {
-        let crossing = flow.crosses(y, h(i));
+        // Footnotes of this paragraph's lines on this page, this line's included.
+        let called: f32 = (seg..=i).map(note).sum();
+        let crossing = flow.crosses(y, h(i) + flow.note_room(y, called));
         // Lines that end exactly at the bottom of a page break there too,
         // without crossing anything.
         let flush = flow.paged() && i > seg && y > tops[seg] + EPS && flow.at_page_top(y);
@@ -2331,19 +3299,52 @@ fn place_lines(
 
 /// Corner radii for a `w` by `h` box, percentages of the smaller side,
 /// scaled down together when adjacent ones would overlap (CSS Backgrounds §5.5).
-fn corner_radii(r: [Size; 4], w: f32, h: f32) -> [f32; 4] {
-    let r = r.map(|v| match v {
+fn corner_radii(r: [[Size; 2]; 4], w: f32, h: f32) -> Radii {
+    let len = |v: Size, side: f32| match v {
         Size::Pt(p) => p.max(0.0),
-        Size::Percent(p) => (p * w.min(h) / 100.0).max(0.0),
+        Size::Percent(p) => (p * side / 100.0).max(0.0),
         Size::Auto => 0.0,
+    };
+    // A corner with either radius zero is square.
+    let r = r.map(|[x, y]| {
+        let (x, y) = (len(x, w), len(y, h));
+        if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] }
     });
     let [tl, tr, br, bl] = r;
     let fit = |side: f32, sum: f32| if sum > side { side / sum } else { 1.0 };
-    let f = fit(w, tl + tr)
-        .min(fit(w, bl + br))
-        .min(fit(h, tl + bl))
-        .min(fit(h, tr + br));
-    r.map(|v| v * f)
+    let f = fit(w, tl[0] + tr[0])
+        .min(fit(w, bl[0] + br[0]))
+        .min(fit(h, tl[1] + bl[1]))
+        .min(fit(h, tr[1] + br[1]));
+    r.map(|[x, y]| [x * f, y * f])
+}
+
+/// Radii of the box inside borders `[top, right, bottom, left]` wide
+/// (CSS Backgrounds §5.2).
+pub fn inner_radii(r: Radii, [t, rw, b, l]: [f32; 4]) -> Radii {
+    let shrink = |[x, y]: [f32; 2], dx: f32, dy: f32| {
+        let (x, y) = ((x - dx).max(0.0), (y - dy).max(0.0));
+        if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] }
+    };
+    let [tl, tr, br, bl] = r;
+    [
+        shrink(tl, l, t),
+        shrink(tr, rw, t),
+        shrink(br, rw, b),
+        shrink(bl, l, b),
+    ]
+}
+
+/// Radii grown by `d` on every side, for outlines and shadows; square
+/// corners stay square.
+fn grown_radii(r: Radii, d: f32, w: f32, h: f32) -> Radii {
+    r.map(|[x, y]| {
+        if x > 0.0 && y > 0.0 {
+            [(x + d).clamp(0.0, w / 2.0), (y + d).clamp(0.0, h / 2.0)]
+        } else {
+            [0.0; 2]
+        }
+    })
 }
 
 /// `text` after `text-transform`; `word_start` says whether the text that
@@ -2373,24 +3374,30 @@ fn transform(text: &str, t: TextTransform, word_start: bool) -> std::borrow::Cow
 /// Background and border items of a box styled `s` with border box
 /// `(x, y, w, h)`. `cut` drops the left and right edge, border and corners,
 /// where an inline box breaks across lines.
-fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<Item> {
+/// `img`: the loaded `background-image` with its natural size.
+fn decor(
+    s: &Style,
+    (x, y, w, h): (f32, f32, f32, f32),
+    cut: [bool; 2],
+    img: Option<(usize, f32, f32)>,
+) -> Vec<Item> {
     let mut widths = s.border_width;
-    let mut radii = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+    let mut radii = if s.rounded() {
         corner_radii(s.border_radius, w, h)
     } else {
-        [0.0; 4]
+        [[0.0; 2]; 4]
     };
     if cut[0] {
         widths[3] = 0.0;
-        radii[0] = 0.0;
-        radii[3] = 0.0;
+        radii[0] = [0.0; 2];
+        radii[3] = [0.0; 2];
     }
     if cut[1] {
         widths[1] = 0.0;
-        radii[1] = 0.0;
-        radii[2] = 0.0;
+        radii[1] = [0.0; 2];
+        radii[2] = [0.0; 2];
     }
-    let rounded = s.border_radius.iter().any(|r| *r != Size::Pt(0.0));
+    let rounded = s.rounded();
     let [bt, br, bb, bl] = widths;
     let borders: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
     let color = |side: usize| {
@@ -2441,6 +3448,38 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             }
         });
     }
+    if let Some(bg) = &s.background_image {
+        let [bt, br, bb, bl] = widths;
+        let area = (
+            x + bl,
+            y + bt,
+            (w - bl - br).max(0.0),
+            (h - bt - bb).max(0.0),
+        );
+        let fill = background_fill(s, bg, area, img);
+        // One item whatever the geometry: decor reserves by style alone.
+        out.push(match fill {
+            Some((fill, alpha)) => Item::Background {
+                x,
+                y,
+                w,
+                h,
+                radii,
+                fill,
+                alpha,
+            },
+            None => Item::Rect {
+                x,
+                y,
+                w: 0.0,
+                h: 0.0,
+                color: Color {
+                    a: 0,
+                    ..Color::BLACK
+                },
+            },
+        });
+    }
     if ring {
         out.push(Item::Round {
             x,
@@ -2465,7 +3504,7 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             .get(side)
             .copied()
             .unwrap_or(BorderStyle::Solid);
-        out.push(border(style, bx, by, bw, bh, color(side)));
+        border(&mut out, style, side, (bx, by, bw, bh), color(side));
     }
     outline(&mut out, s, (x, y, w, h), radii, cut);
     out
@@ -2474,11 +3513,152 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
 /// The `outline` of the border box `(x, y, w, h)`: outside it by the
 /// offset, on no cut side.
 /// ponytail: painted with the box's background, under the content, not over it
+/// How `bg` paints the padding box `area` of a box styled `s`.
+fn background_fill(
+    s: &Style,
+    bg: &crate::css::BgImage,
+    (ax, ay, aw, ah): (f32, f32, f32, f32),
+    img: Option<(usize, f32, f32)>,
+) -> Option<(Fill, u8)> {
+    use crate::css::{BgImage, BgSize, GradientDir};
+    let along = |v: Length, total: f32| match v {
+        Length::Pt(p) => Some(p),
+        Length::Percent(p) => Some(p * total / 100.0),
+        Length::Em(e) | Length::Rem(e) => Some(e * s.font_size),
+        Length::Auto => None,
+    };
+    match bg {
+        BgImage::Url(_) => {
+            let (image, nw, nh) = img?;
+            if nw <= 0.0 || nh <= 0.0 {
+                return None;
+            }
+            let (tw, th) = match s.background_size {
+                BgSize::Cover | BgSize::Contain => {
+                    let (kx, ky) = (aw / nw, ah / nh);
+                    let k = if s.background_size == BgSize::Cover {
+                        kx.max(ky)
+                    } else {
+                        kx.min(ky)
+                    };
+                    (nw * k, nh * k)
+                }
+                BgSize::Fixed(w, h) => match (along(w, aw), along(h, ah)) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, w * nh / nw),
+                    (None, Some(h)) => (h * nw / nh, h),
+                    (None, None) => (nw, nh),
+                },
+            };
+            // A repeating tile is at least a hundredth of the area, so a viewer
+            // never draws millions of them.
+            let tw = if s.background_repeat[0] {
+                tw.max(aw / 100.0)
+            } else {
+                tw
+            };
+            let th = if s.background_repeat[1] {
+                th.max(ah / 100.0)
+            } else {
+                th
+            };
+            if !(tw > 0.01 && th > 0.01 && tw.is_finite() && th.is_finite()) {
+                return None;
+            }
+            let pos = |p: Size, free: f32| match p {
+                Size::Pt(v) => v,
+                Size::Percent(p) => free * p / 100.0,
+                Size::Auto => 0.0,
+            };
+            let [px, py] = s.background_position;
+            let tile = [ax + pos(px, aw - tw), ay + pos(py, ah - th), tw, th];
+            Some((
+                Fill::Image {
+                    image,
+                    tile,
+                    repeat: s.background_repeat,
+                },
+                255,
+            ))
+        }
+        BgImage::Linear { dir, stops } => {
+            // CSS Images 3 §3.1: the line runs through the center, long
+            // enough that the corners get the end colors.
+            let (dx, dy) = match *dir {
+                GradientDir::Angle(a) => (a.to_radians().sin(), -a.to_radians().cos()),
+                GradientDir::Corner(sx, sy) => {
+                    let n = aw.hypot(ah).max(f32::EPSILON);
+                    (sx * ah / n, sy * aw / n)
+                }
+            };
+            let len = (aw * dx).abs() + (ah * dy).abs();
+            let (cx, cy) = (ax + aw / 2.0, ay + ah / 2.0);
+            let line = [
+                cx - dx * len / 2.0,
+                cy - dy * len / 2.0,
+                cx + dx * len / 2.0,
+                cy + dy * len / 2.0,
+            ];
+            // Missing positions: 0 and 1 at the ends, evenly spaced between.
+            let mut at: Vec<Option<f32>> = stops
+                .iter()
+                .map(|(_, p)| {
+                    p.and_then(|p| along(p, len))
+                        .map(|v| v / len.max(f32::EPSILON))
+                })
+                .collect();
+            let last = at.len().saturating_sub(1);
+            if let Some(first) = at.first_mut() {
+                first.get_or_insert(0.0);
+            }
+            if let Some(end) = at.get_mut(last) {
+                end.get_or_insert(1.0);
+            }
+            let mut out: Vec<(f32, Color)> = Vec::with_capacity(at.len());
+            let mut i = 0;
+            while i < at.len() {
+                let prev = out.last().map_or(0.0, |p| p.0);
+                if let Some(Some(t)) = at.get(i) {
+                    let c = stops.get(i).map_or(Color::BLACK, |s| s.0);
+                    out.push((t.max(prev), c));
+                    i += 1;
+                    continue;
+                }
+                // A run of unplaced stops up to the next placed one.
+                let j = (i..at.len())
+                    .find(|&j| at.get(j).is_some_and(Option::is_some))
+                    .unwrap_or(last);
+                let next = at.get(j).copied().flatten().unwrap_or(1.0).max(prev);
+                let n = (j - i + 1) as f32;
+                for k in i..j {
+                    let c = stops.get(k).map_or(Color::BLACK, |s| s.0);
+                    out.push((prev + (next - prev) * (k - i + 1) as f32 / n, c));
+                }
+                i = j;
+            }
+            // ponytail: stops of different alpha draw opaque; one shared alpha applies to the whole
+            let alpha = out.first().map_or(255, |s| s.1.a);
+            let alpha = if out.iter().all(|s| s.1.a == alpha) {
+                alpha
+            } else {
+                255
+            };
+            Some((
+                Fill::Linear {
+                    line,
+                    stops: Rc::from(out),
+                },
+                alpha,
+            ))
+        }
+    }
+}
+
 fn outline(
     out: &mut Vec<Item>,
     s: &Style,
     (x, y, w, h): (f32, f32, f32, f32),
-    radii: [f32; 4],
+    radii: Radii,
     cut: [bool; 2],
 ) {
     let (ow, style, color, offset) = s.outline;
@@ -2490,7 +3670,7 @@ fn outline(
     let left = if cut[0] { x } else { x - d };
     let right = if cut[1] { x + w } else { x + w + d };
     let (oy, ow_, oh) = (y - d, (right - left).max(0.0), (h + 2.0 * d).max(0.0));
-    if style == BorderStyle::Solid && radii.iter().any(|r| *r > 0.0) {
+    if style == BorderStyle::Solid && radii.iter().flatten().any(|r| *r > 0.0) {
         let widths = [
             ow,
             if cut[1] { 0.0 } else { ow },
@@ -2502,26 +3682,20 @@ fn outline(
             y: oy,
             w: ow_,
             h: oh,
-            radii: radii.map(|r| {
-                if r > 0.0 {
-                    (r + d).max(0.0).min(ow_.min(oh) / 2.0)
-                } else {
-                    0.0
-                }
-            }),
+            radii: grown_radii(radii, d, ow_, oh),
             color,
             ring: Some(widths),
             shadow: false,
         });
         return;
     }
-    out.push(border(style, left, oy, ow_, ow, color));
-    out.push(border(style, left, oy + oh - ow, ow_, ow, color));
+    border(out, style, 0, (left, oy, ow_, ow), color);
+    border(out, style, 2, (left, oy + oh - ow, ow_, ow), color);
     if !cut[0] {
-        out.push(border(style, left, oy, ow, oh, color));
+        border(out, style, 3, (left, oy, ow, oh), color);
     }
     if !cut[1] {
-        out.push(border(style, right - ow, oy, ow, oh, color));
+        border(out, style, 1, (right - ow, oy, ow, oh), color);
     }
 }
 
@@ -2533,7 +3707,7 @@ fn outline(
 fn shadow(
     out: &mut Vec<Item>,
     (x, y, w, h): (f32, f32, f32, f32),
-    radii: [f32; 4],
+    radii: Radii,
     blur: f32,
     spread: f32,
     color: Color,
@@ -2559,7 +3733,7 @@ fn shadow(
             y: y - grow,
             w,
             h,
-            radii: radii.map(|r| (r + grow).max(0.0).min(w.min(h) / 2.0)),
+            radii: grown_radii(radii, grow, w, h),
             color,
             ring: None,
             shadow: true,
@@ -2581,17 +3755,65 @@ fn inline_edge(s: &Style, cw: f32, side: usize) -> (f32, f32) {
     )
 }
 
-fn border(style: BorderStyle, x: f32, y: f32, w: f32, h: f32, color: Color) -> Item {
+/// Draws border `side` (top, right, bottom, left) filling `x, y, w, h`.
+/// The item count depends on the style alone, as decorations reserve by style.
+fn border(
+    out: &mut Vec<Item>,
+    style: BorderStyle,
+    side: usize,
+    (x, y, w, h): (f32, f32, f32, f32),
+    color: Color,
+) {
+    // Lit from the top left: 3D styles shade with a darker tone (CSS 2.1 §8.5.3).
+    let dark = {
+        let k = |v: u8| (u16::from(v) * 2 / 3) as u8;
+        Color {
+            r: k(color.r),
+            g: k(color.g),
+            b: k(color.b),
+            a: color.a,
+        }
+    };
+    let top_left = side == 0 || side == 3;
+    // The part of the side from `a` to `b` of its thickness, from the outer edge.
+    let part = |a: f32, b: f32, color: Color| {
+        let (x, y, w, h) = match side {
+            0 => (x, y + a * h, w, (b - a) * h),
+            2 => (x, y + h - b * h, w, (b - a) * h),
+            3 => (x + a * w, y, (b - a) * w, h),
+            _ => (x + w - b * w, y, (b - a) * w, h),
+        };
+        Item::Rect { x, y, w, h, color }
+    };
+    let (lit, shade) = if top_left {
+        (color, dark)
+    } else {
+        (dark, color)
+    };
     match style {
-        BorderStyle::Dashed | BorderStyle::Dotted => Item::Dashed {
+        BorderStyle::Dashed | BorderStyle::Dotted => out.push(Item::Dashed {
             x,
             y,
             w,
             h,
             color,
             dotted: style == BorderStyle::Dotted,
-        },
-        BorderStyle::Solid | BorderStyle::None => Item::Rect { x, y, w, h, color },
+        }),
+        BorderStyle::Solid | BorderStyle::None => out.push(Item::Rect { x, y, w, h, color }),
+        BorderStyle::Double => {
+            out.push(part(0.0, 1.0 / 3.0, color));
+            out.push(part(2.0 / 3.0, 1.0, color));
+        }
+        BorderStyle::Inset => out.push(part(0.0, 1.0, shade)),
+        BorderStyle::Outset => out.push(part(0.0, 1.0, lit)),
+        BorderStyle::Groove => {
+            out.push(part(0.0, 0.5, shade));
+            out.push(part(0.5, 1.0, lit));
+        }
+        BorderStyle::Ridge => {
+            out.push(part(0.0, 0.5, lit));
+            out.push(part(0.5, 1.0, shade));
+        }
     }
 }
 
@@ -2634,7 +3856,7 @@ mod tests {
         let fonts = [Font::new(NOTO).unwrap()];
         let mut dom = html::parse(src);
         let mut styled = style::cascade(&dom, &|_| None);
-        style::insert_pseudos(&mut dom, &mut styled);
+        style::insert_pseudos(&mut dom, &mut styled, &Default::default());
         layout(&dom, &styled.styles, &fonts, width, page_h, &|_| None)
     }
 
@@ -2759,8 +3981,22 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // top, right, bottom, left
-        assert_eq!(kinds, [Some(false), Some(false), None, Some(true)]);
+        // top, right, bottom (double: two lines), left
+        assert_eq!(kinds, [Some(false), Some(false), None, None, Some(true)]);
+        let shaded = lay(
+            "<div style='border: 3pt inset rgb(90, 90, 90)'>x</div><div style='border: 2pt groove rgb(90, 90, 90)'>y</div>",
+            100.0,
+        );
+        let tones: Vec<u8> = shaded
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { color, .. } if color.a > 0 => Some(color.r),
+                _ => None,
+            })
+            .collect();
+        // Inset: dark top and left; groove: each side dark outside and light inside, or the reverse.
+        assert_eq!(tones, [60, 90, 90, 60, 60, 90, 90, 60, 90, 60, 60, 90]);
     }
 
     #[test]
@@ -2878,18 +4114,46 @@ mod tests {
 
     #[test]
     fn rounded_corners() {
-        // Overlapping radii shrink together; percentages use the shorter side.
-        assert_eq!(corner_radii([Size::Pt(30.0); 4], 40.0, 100.0), [20.0; 4]);
+        // Overlapping radii shrink together; percentages are of each side.
         assert_eq!(
-            corner_radii([Size::Percent(50.0); 4], 40.0, 100.0),
-            [20.0; 4]
+            corner_radii([[Size::Pt(30.0); 2]; 4], 40.0, 100.0),
+            [[20.0; 2]; 4]
+        );
+        assert_eq!(
+            corner_radii([[Size::Percent(50.0); 2]; 4], 40.0, 100.0),
+            [[20.0, 50.0]; 4]
+        );
+        // A zero radius on either axis squares the corner.
+        let r = [
+            [Size::Pt(4.0), Size::Pt(0.0)],
+            [Size::Pt(4.0); 2],
+            [Size::Pt(0.0); 2],
+            [Size::Pt(0.0); 2],
+        ];
+        assert_eq!(corner_radii(r, 40.0, 40.0)[0], [0.0; 2]);
+        // Borders shrink the inner radii per axis.
+        assert_eq!(
+            inner_radii([[10.0, 4.0]; 4], [2.0, 3.0, 5.0, 1.0]),
+            [[9.0, 2.0], [7.0, 2.0], [0.0, 0.0], [0.0, 0.0]]
+        );
+        let l = lay(
+            "<div style='border-radius: 10pt 4pt / 5pt; height: 20pt; background: red'></div>",
+            200.0,
+        );
+        let radii = l.items.iter().find_map(|i| match i {
+            Item::Round { radii, .. } => Some(*radii),
+            _ => None,
+        });
+        assert_eq!(
+            radii,
+            Some([[10.0, 5.0], [4.0, 5.0], [10.0, 5.0], [4.0, 5.0]])
         );
         let l = lay(
             "<div style='border: 2pt solid red; border-radius: 6pt; background: blue; height: 20pt'></div>\
              <div style='border: 2pt solid red; border-left-color: green; border-radius: 6pt'></div>",
             200.0,
         );
-        let rounds: Vec<(Option<[f32; 4]>, [f32; 4])> = l
+        let rounds: Vec<(Option<[f32; 4]>, Radii)> = l
             .items
             .iter()
             .filter_map(|i| match i {
@@ -2898,7 +4162,10 @@ mod tests {
             })
             .collect();
         // Background and one ring for the one-color border.
-        assert_eq!(rounds, [(None, [6.0; 4]), (Some([2.0; 4]), [6.0; 4])]);
+        assert_eq!(
+            rounds,
+            [(None, [[6.0; 2]; 4]), (Some([2.0; 4]), [[6.0; 2]; 4])]
+        );
         // Two border colors: square sides.
         let rects = l
             .items
@@ -3233,6 +4500,42 @@ mod tests {
         let t = texts(&l);
         assert!(t.len() > 1);
         assert_eq!(t.iter().map(|t| t.2).collect::<String>(), "x".repeat(200));
+        // break-all fills the first line instead of moving the word down.
+        let l = lay(
+            &format!(
+                "{BODY}<p style='word-break: break-all'>a {}</p>",
+                "x".repeat(40)
+            ),
+            100.0,
+        );
+        let t = texts(&l);
+        assert!(t[0].2.starts_with("a x"), "{t:?}");
+        assert_eq!(
+            t.iter().map(|t| t.2).collect::<String>(),
+            format!("a {}", "x".repeat(40))
+        );
+        // A long URL in a table cell no longer widens the table past the page.
+        let url = "https://example.com/".repeat(10);
+        let l = lay(
+            &format!("{BODY}<table><tr><td>Link</td><td>{url}</td></tr></table>"),
+            150.0,
+        );
+        assert!(texts(&l).iter().all(|t| t.0 < 150.0), "{:?}", texts(&l));
+        assert!(texts(&l).iter().any(|t| t.2 == "Link"));
+        // word-spacing widens spaces in measuring and drawing alike.
+        let spaced = lay(
+            &format!("{BODY}<p style='word-spacing: 10pt; text-align: right'>a b c</p>"),
+            200.0,
+        );
+        let Some(Item::Text {
+            word_spacing, x, ..
+        }) = spaced.items.iter().find(|i| matches!(i, Item::Text { .. }))
+        else {
+            panic!()
+        };
+        assert_eq!(*word_spacing, 10.0);
+        let fonts = [Font::new(NOTO).unwrap()];
+        assert!((x + fonts[0].measure("a b c", 10.0) + 20.0 - 200.0).abs() < 0.01);
     }
 
     #[test]
@@ -3356,6 +4659,51 @@ mod tests {
         assert_eq!(r.len(), 2);
         assert!(r[0].1 > texts(&l)[1].1, "underline below baseline");
         assert!(r[1].1 < texts(&l)[2].1, "background above baseline");
+        let styled = lay(
+            &format!(
+                "{BODY}<p><span style='text-decoration: underline double red'>a</span>\
+                 <span style='text-decoration: overline dotted'>b</span>\
+                 <span style='text-shadow: 1pt 2pt blue, 3pt 3pt 1pt lime'>c</span></p>"
+            ),
+            100.0,
+        );
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let doubles: Vec<f32> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { y, color, .. } if *color == red => Some(*y),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(doubles.len(), 2);
+        assert!(doubles[1] > doubles[0]);
+        let t = texts(&styled);
+        assert!(
+            styled
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Dashed { dotted: true, y, .. } if *y < t[1].1 - 5.0))
+        );
+        // Shadows first, the last listed lowest, then the text itself.
+        let c: Vec<(f32, f32, u8, u8)> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text {
+                    x, y, text, color, ..
+                } if text == "c" => Some((*x, *y, color.g, color.b)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(c.len(), 3);
+        assert_eq!((c[0].0 - c[2].0, c[0].1 - c[2].1, c[0].2), (3.0, 3.0, 255));
+        assert_eq!((c[1].0 - c[2].0, c[1].1 - c[2].1, c[1].3), (1.0, 2.0, 255));
     }
 
     fn with_images(src: &str, width: f32, page_h: f32) -> Layout {
@@ -3368,6 +4716,301 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn right_to_left() {
+        let words = |html: &str| {
+            let l = lay(&format!("{BODY}{html}"), 400.0);
+            let mut t: Vec<(f32, String)> = texts(&l)
+                .into_iter()
+                .flat_map(|(x, _, s)| {
+                    s.split(' ')
+                        .filter(|w| !w.is_empty())
+                        .map(move |w| (x, w.to_owned()))
+                        .take(1)
+                })
+                .collect();
+            t.sort_by(|a, b| a.0.total_cmp(&b.0));
+            t.into_iter().map(|(_, w)| w).collect::<Vec<_>>()
+        };
+        // Hebrew words in a left-to-right line swap places, letters reversed.
+        assert_eq!(words("<p>ab אב גד cd</p>"), ["ab", "דג", "בא", "cd"]);
+        // A right-to-left paragraph is right-aligned and reads from the right.
+        let l = lay(&format!("{BODY}<p dir=rtl>אב x</p>"), 400.0);
+        let t = texts(&l);
+        assert!(t.iter().all(|t| t.0 > 300.0), "{t:?}");
+        assert_eq!(words("<p dir=rtl>אב gh ij</p>"), ["gh", "ij", "בא"]);
+        // bdo reverses even Latin text.
+        assert_eq!(words("<p><bdo dir=rtl>abc def</bdo></p>"), ["fed", "cba"]);
+    }
+
+    #[test]
+    fn ruby_annotations() {
+        let l = lay(
+            &format!("{BODY}a <ruby>base<rp>(</rp><rt>note</rt><rp>)</rp>x<rt>y</rt></ruby> b"),
+            300.0,
+        );
+        let t = texts(&l);
+        let at = |s: &str| t.iter().find(|t| t.2 == s).copied().unwrap();
+        let (a, base, note, b) = (at("a "), at("base"), at("note"), at(" b"));
+        // The base on the line, the note above it, both centered; no parentheses.
+        assert!(
+            (a.1 - base.1).abs() < 0.01 && (base.1 - b.1).abs() < 0.01,
+            "{t:?}"
+        );
+        assert!(note.1 < base.1 - 5.0, "{t:?}");
+        assert!(note.0 > base.0, "{t:?}");
+        assert!(!t.iter().any(|t| t.2.contains('(')), "{t:?}");
+        assert!(at("y").0 > base.0 && at("x").1 == base.1, "{t:?}");
+    }
+
+    #[test]
+    fn form_controls() {
+        let l = lay(
+            &format!(
+                "{BODY}<input value=name><input placeholder=hint><input type=password value=abc>\
+                 <input type=checkbox checked><input type=radio><input type=submit><input type=hidden value=no>\
+                 <select><option>one<option selected>two</select><textarea>t</textarea><input>"
+            ),
+            1000.0,
+        );
+        let t: Vec<(&str, u8)> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, color, .. } => Some((text.as_str(), color.r)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            t,
+            [
+                ("name", 0),
+                ("hint", 0x75),
+                ("•••", 0),
+                ("Submit", 0),
+                ("two ▾", 0),
+                ("t", 0)
+            ]
+        );
+        // The checked box is filled, the radio left empty.
+        let filled = l
+            .items
+            .iter()
+            .filter(|i| matches!(i, Item::Rect { color, w, h, .. } if color.r == 0x33 && *w > 1.0 && *h > 1.0))
+            .count();
+        assert_eq!(filled, 1);
+    }
+
+    #[test]
+    fn grid_areas_and_rows() {
+        let l = lay(
+            &format!(
+                "{BODY}<div style='display: grid; grid-template-columns: 50pt 1fr; grid-template-rows: 30pt auto 40pt;\
+                   grid-template-areas: \"h h\" \"s m\" \"f f\"'>\
+                 <div style='grid-area: f'>foot</div><div style='grid-area: m'>main</div>\
+                 <div style='grid-area: h'>head</div><div style='grid-area: s'>side</div></div>\
+                 <div style='display: grid; grid-template-columns: repeat(3, 1fr)'>\
+                 <div style='grid-row: 2; grid-column: 3'>x</div><div>a</div><div style='grid-column: 2 / 4'>b</div><div>c</div></div>\
+                 <div style='display: grid; grid-template-areas: \"a b\" \"a c\"; grid-template-rows: 10pt'><div style='grid-area: x'>bad</div></div>"
+            ),
+            300.0,
+        );
+        let t = texts(&l);
+        let at = |s: &str| t.iter().find(|t| t.2 == s).map(|t| (t.0, t.1)).unwrap();
+        let (head, side, main, foot) = (at("head"), at("side"), at("main"), at("foot"));
+        assert_eq!(
+            (head.0, side.0, main.0, foot.0),
+            (0.0, 0.0, 50.0, 0.0),
+            "{t:?}"
+        );
+        // The 30pt first row, then the content row, then the footer.
+        assert!(
+            (side.1 - head.1 - 30.0).abs() < 0.01 && side.1 == main.1 && foot.1 > side.1,
+            "{t:?}"
+        );
+        // x sits in row 2, column 3; c fills row 2 from the start.
+        let (a, b, c, x) = (at("a"), at("b"), at("c"), at("x"));
+        assert_eq!((a.0, b.0, c.0, x.0), (0.0, 100.0, 0.0, 200.0), "{t:?}");
+        assert!(a.1 == b.1 && c.1 == x.1 && c.1 > a.1, "{t:?}");
+        assert!(t.iter().any(|t| t.2 == "bad"));
+    }
+
+    #[test]
+    fn picture_sources() {
+        let size = |html: &str| {
+            with_images(&format!("{BODY}{html}"), 1000.0, f32::INFINITY)
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    Item::Image { w, h, .. } => Some((*w, *h)),
+                    _ => None,
+                })
+        };
+        // 400x200 px at 0.75 pt each.
+        assert_eq!(
+            size("<img srcset='none.jpg 3x, a.jpg 2x' src=none.jpg>"),
+            Some((150.0, 75.0))
+        );
+        assert_eq!(
+            size(
+                "<picture><source srcset=none.webp type=image/webp><source media=screen srcset=none.jpg><source srcset='a.jpg 1x'><img src=none.jpg></picture>"
+            ),
+            Some((300.0, 150.0))
+        );
+        assert_eq!(
+            size("<img srcset='a.jpg 0x, a.jpg bad' src=a.jpg>"),
+            Some((300.0, 150.0))
+        );
+    }
+
+    #[test]
+    fn columns() {
+        let para = (0..12)
+            .map(|i| format!("<p>line {i}</p>"))
+            .collect::<String>();
+        let l = lay(
+            &format!(
+                "{BODY}<div style='columns: 3; column-gap: 10pt; column-rule: 1pt solid red'>{para}</div><p>after</p>"
+            ),
+            320.0,
+        );
+        let t = texts(&l);
+        let xs: Vec<f32> = t.iter().map(|t| t.0).collect();
+        // Three columns 100pt wide, four lines each, then the text after them.
+        assert_eq!(xs.iter().filter(|x| **x == 0.0).count(), 5, "{t:?}");
+        assert_eq!(xs.iter().filter(|x| **x == 110.0).count(), 4, "{t:?}");
+        assert_eq!(xs.iter().filter(|x| **x == 220.0).count(), 4, "{t:?}");
+        let (first, after) = (t[0], t[t.len() - 1]);
+        assert_eq!(after.2, "after");
+        assert!((t[4].1 - first.1).abs() < 0.01 && after.1 > t[3].1, "{t:?}");
+        let rules = rects(&l).iter().filter(|r| r.2 == 1.0).count();
+        assert_eq!(rules, 2);
+        // On pages: columns as tall as the room left, then a set on the next page.
+        let para = (0..40)
+            .map(|i| format!("<p>line {i}</p>"))
+            .collect::<String>();
+        let l = paged(
+            &format!("{BODY}<div style='columns: 2'>{para}</div>"),
+            200.0,
+            200.0,
+        );
+        let t = texts(&l);
+        assert!(t.iter().all(|t| (t.1 % 200.0) < 200.0 && t.0 < 200.0));
+        let second_set = t.iter().filter(|t| t.1 > 200.0).count();
+        assert!(
+            second_set > 0 && t.iter().any(|t| t.1 < 200.0 && t.0 > 50.0),
+            "{t:?}"
+        );
+        // Every line is drawn once.
+        assert_eq!(t.len(), 40);
+        // A float above the columns does not narrow their lines.
+        let l = lay(
+            &format!(
+                "{BODY}<div style='float: left; width: 250pt; height: 50pt'></div>\
+                 <div style='clear: both; height: 100pt'></div><div style='columns: 2'>one two three</div>"
+            ),
+            300.0,
+        );
+        assert_eq!(texts(&l).len(), 1, "{:?}", texts(&l));
+    }
+
+    #[test]
+    fn z_index() {
+        let l = lay(
+            &format!(
+                "{BODY}<div style='background: rgb(1, 0, 0)'>flow</div>\
+                 <div style='position: absolute; top: 0; z-index: 2; background: rgb(2, 0, 0)'>a</div>\
+                 <div style='position: absolute; top: 0; background: rgb(3, 0, 0)'>b\
+                   <div style='position: absolute; z-index: 5; background: rgb(4, 0, 0)'>c</div></div>\
+                 <div style='position: absolute; top: 0; z-index: -1; width: 50%; background: rgb(5, 0, 0)'>d</div>"
+            ),
+            200.0,
+        );
+        let order: Vec<u8> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Rect { color, h, .. } if *h > 1.0 => Some(color.r),
+                _ => None,
+            })
+            .collect();
+        // Negative under the flow, then auto (0), then 2, then 5.
+        assert_eq!(order, [5, 1, 3, 2, 4]);
+        // A percentage width of an absolute box is of its containing block.
+        let d = l.items.iter().find_map(|i| match i {
+            Item::Rect { color, w, .. } if color.r == 5 => Some(*w),
+            _ => None,
+        });
+        assert_eq!(d, Some(100.0));
+    }
+
+    #[test]
+    fn inline_blocks() {
+        let l = lay(
+            &format!(
+                "{BODY}<p>a <span style='display: inline-block; width: 50pt; height: 20pt; border: 1pt solid'>b</span> c\
+                 <span style='display: inline-block; width: 50%'><p>d</p><p>e</p></span></p>\
+                 <div style='float: left; width: 50%; border: 1pt solid'>f</div>"
+            ),
+            200.0,
+        );
+        let t = texts(&l);
+        let (a, b, c) = (t[0], t[1], t[2]);
+        // b sits inside its box on the line, c after the box's full width.
+        assert!(
+            b.0 > a.0 && (c.0 - (b.0 - 1.0) - 52.0).abs() < 0.01,
+            "{t:?}"
+        );
+        assert_eq!(a.1, c.1);
+        let r = rects(&l);
+        assert!(r.iter().any(|r| (r.2 - 52.0).abs() < 0.01), "{r:?}");
+        // The second box is half the line wide, on a line of its own; its
+        // baseline is that of its last line, e.
+        let (d, e) = (t[3], t[4]);
+        assert!(e.1 > d.1 && d.0 == e.0);
+        // A float's percentage width is of its containing block.
+        assert!(r.iter().any(|r| (r.2 - 102.0).abs() < 0.01), "{r:?}");
+    }
+
+    #[test]
+    fn background_images() {
+        let l = with_images(
+            "<body style='margin: 0'><div style='width: 100pt; height: 50pt; border: 2pt solid; \
+             background: url(a.jpg) no-repeat right bottom / 50pt'></div>\
+             <div style='height: 40pt; background-image: linear-gradient(to right, red, lime 25%, blue)'></div>\
+             <div style='height: 10pt; background: url(missing.png), linear-gradient(45deg, red)'></div>",
+            200.0,
+            f32::INFINITY,
+        );
+        let bgs: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Background {
+                    x, y, w, h, fill, ..
+                } => Some(([*x, *y, *w, *h], fill.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bgs.len(), 2, "{bgs:?}");
+        // Painted over the border box, tiled from the padding box's bottom right.
+        assert_eq!(bgs[0].0, [0.0, 0.0, 104.0, 54.0]);
+        let Fill::Image { tile, repeat, .. } = &bgs[0].1 else {
+            panic!("{:?}", bgs[0].1)
+        };
+        assert_eq!((*tile, *repeat), ([52.0, 27.0, 50.0, 25.0], [false, false]));
+        let Fill::Linear { line, stops } = &bgs[1].1 else {
+            panic!("{:?}", bgs[1].1)
+        };
+        let want = [0.0, 74.0, 200.0, 74.0];
+        assert!(
+            line.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01),
+            "{line:?}"
+        );
+        let at: Vec<f32> = stops.iter().map(|s| s.0).collect();
+        assert_eq!(at, [0.0, 0.25, 1.0]);
     }
 
     fn images(l: &Layout) -> Vec<(f32, f32, f32, f32)> {
@@ -3411,6 +5054,68 @@ mod tests {
     }
 
     #[test]
+    fn footnotes() {
+        let para = (0..12)
+            .map(|i| format!("<p>line {i}<span style='float: footnote'>note {i}<span style='float: footnote'>inner</span></span></p>"))
+            .collect::<String>();
+        let l = paged(&format!("{BODY}{para}"), 300.0, 100.0);
+        let t = texts(&l);
+        for i in 0..12 {
+            let at = |s: &str| t.iter().find(|t| t.2 == s).map(|t| t.1);
+            let (Some(line), Some(note)) = (at(&format!("line {i}")), at(&format!("note {i}")))
+            else {
+                panic!("{i}: {t:?}");
+            };
+            // The note is on the page of its call, below every line of that page.
+            assert_eq!((line / 100.0).floor(), (note / 100.0).floor(), "{i}: {t:?}");
+            let page = (line / 100.0).floor();
+            let last_line = t
+                .iter()
+                .filter(|t| t.2.starts_with("line") && (t.1 / 100.0).floor() == page)
+                .map(|t| t.1)
+                .fold(0.0, f32::max);
+            assert!(note > last_line + 12.0, "{i}: {t:?}");
+        }
+        // Calls and markers are numbered in order; a nested note stays in its text.
+        assert!(
+            t.iter().any(|t| t.2 == "12") && t.iter().any(|t| t.2 == "12. "),
+            "{t:?}"
+        );
+        assert!(!t.iter().any(|t| t.2 == "13"));
+        assert_eq!(
+            t.iter().filter(|t| t.2.contains("inner")).count(),
+            12,
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn first_letter() {
+        let l = lay(
+            &format!(
+                "{BODY}<style>p::first-letter {{ color: red }} .d::first-letter {{ float: left; font-size: 30pt }}</style>\
+                 <p> «Ab» cd</p><p><img src=x>no</p><p class=d><span>Drop</span> cap</p><p></p><p>"
+            ),
+            200.0,
+        );
+        let red: Vec<&str> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { text, color, .. } if color.r == 255 => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(red, ["«A", "D"]);
+        let t = texts(&l);
+        assert!(t.iter().any(|t| t.2 == "b» cd"), "{t:?}");
+        // The floated capital sits left of the rest of its line.
+        let d = t.iter().find(|t| t.2 == "D").map(|t| t.0);
+        let rest = t.iter().find(|t| t.2 == "rop").map(|t| t.0);
+        assert!(d == Some(0.0) && rest > Some(15.0), "{t:?}");
+    }
+
+    #[test]
     fn list_markers() {
         let l = lay(
             &format!(
@@ -3424,6 +5129,45 @@ mod tests {
             .filter(|t| t.ends_with(' '))
             .collect();
         assert_eq!(markers, ["3. ", "10. ", "11. ", "• ", "I. ", "II. "]);
+        let typed = lay(
+            &format!(
+                "{BODY}<ol type=A><li>a<li type=i>b</ol><ol reversed><li>c<li>d<li>e</ol><ol reversed start=2><li>f<li value=7>g<li>h</ol>"
+            ),
+            200.0,
+        );
+        let markers: Vec<_> = texts(&typed)
+            .into_iter()
+            .map(|t| t.2)
+            .filter(|t| t.ends_with(' '))
+            .collect();
+        assert_eq!(
+            markers,
+            ["A. ", "ii. ", "3. ", "2. ", "1. ", "2. ", "7. ", "6. "]
+        );
+        // ::marker colors and replaces the marker; inside puts it on the first line.
+        let styled = lay(
+            &format!(
+                "{BODY}<style>li::marker {{ color: red }} .c li::marker {{ content: '#' attr(id) }}</style>\
+                 <ol><li>a</ol><ul class=c><li id=x>b</ul><ul style='list-style: square inside'><li>c</ul>"
+            ),
+            200.0,
+        );
+        let runs: Vec<(f32, String, u8)> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { x, text, color, .. } => Some((*x, text.clone(), color.r)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs[1].1, "1. ");
+        assert_eq!(runs[1].2, 255);
+        assert_eq!(runs[0].2, 0);
+        assert_eq!(runs[3].1, "#x");
+        // Inside: the marker is the line's first run, at the content's left edge; the text follows it.
+        let (marker, text) = (&runs[4], &runs[5]);
+        assert!(marker.1.starts_with('•') && marker.2 == 255, "{runs:?}");
+        assert!(marker.0 < text.0 && text.1 == "c", "{runs:?}");
         let nested = lay(
             &format!("{BODY}<ol><li>a<ul><li>b<ul><li>c</ul></ul></ol>"),
             200.0,

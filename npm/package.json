@@ -1,6 +1,6 @@
 {
   "name": "@rosperitus/html-pdf",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "description": "HTML and CSS to paginated PDF in WebAssembly. No browser, no native dependencies.",
   "keywords": [
     "pdf",

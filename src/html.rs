@@ -159,8 +159,11 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
     let bytes = src.as_bytes();
     let (tag, mut i) = tag_name(src, i);
     let mut attrs: Vec<(String, String)> = Vec::new();
+    // `/>` closes an element inside <svg> (foreign content), not an HTML one.
+    let mut self_closing = false;
     loop {
         while bytes.get(i).is_some_and(u8::is_ascii_whitespace) || bytes.get(i) == Some(&b'/') {
+            self_closing = bytes.get(i) == Some(&b'/');
             i += 1;
         }
         match bytes.get(i) {
@@ -169,7 +172,7 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
                 i += 1;
                 break;
             }
-            Some(_) => {}
+            Some(_) => self_closing = false,
         }
         let start = i;
         while bytes
@@ -220,6 +223,7 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
     }
 
     let raw_text = RAW_TEXT.contains(&tag.as_str());
+    let rcdata = tag == "title" || tag == "textarea";
     let close = format!("</{tag}");
     // A newline right after <pre> is not content.
     if tag == "pre" {
@@ -229,10 +233,21 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
             i += 1;
         }
     }
+    let foreign = tag == "svg" || b.in_svg();
     b.start(tag, attrs);
+    // Only when it was opened: past the depth limit it never was.
+    if self_closing && foreign && b.current() + 1 == b.dom.nodes.len() {
+        b.pop();
+    }
     if raw_text {
         let end = find_ci(bytes, i, close.as_bytes()).unwrap_or(src.len());
-        b.raw_text(&src[i..end]);
+        // RCDATA elements decode character references (WHATWG 13.2.5.2).
+        let text = &src[i..end];
+        if rcdata {
+            b.raw_text(&decode(text));
+        } else {
+            b.raw_text(text);
+        }
         b.pop();
         i = find(bytes, end, b">").map_or(src.len(), |e| e + 1);
     }
@@ -295,6 +310,10 @@ impl Builder {
         id
     }
 
+    fn in_svg(&self) -> bool {
+        self.stack.iter().any(|&id| self.tag(id) == "svg")
+    }
+
     fn pop(&mut self) {
         if self.stack.len() > FIXED {
             self.stack.pop();
@@ -344,6 +363,8 @@ impl Builder {
             "dt" | "dd" => self.close_nearest(&["dt", "dd"], &["dl", "table", "td", "th"]),
             "td" | "th" => self.close_nearest(&["td", "th"], &["tr", "table"]),
             "tr" => self.close_nearest(&["tr"], &["table"]),
+            "option" => self.close_nearest(&["option"], &["select", "datalist", "optgroup"]),
+            "optgroup" => self.close_nearest(&["option", "optgroup"], &["select"]),
             "thead" | "tbody" | "tfoot" => {
                 self.close_nearest(&["thead", "tbody", "tfoot"], &["table"])
             }
@@ -590,6 +611,15 @@ mod tests {
         );
         assert_eq!(tree("<td><p>a<table></table>"), r#"td(p("a") table)"#);
         assert_eq!(
+            tree("<p><svg><path d=\"x\"/><g><rect/></g></svg><br/>t"),
+            r#"p(svg(path g(rect)) br "t")"#
+        );
+        assert_eq!(tree("<div/>a"), r#"div("a")"#);
+        assert_eq!(
+            tree("<select><option>a<option>b<optgroup><option>c</select>"),
+            r#"select(option("a") option("b") optgroup(option("c")))"#
+        );
+        assert_eq!(
             tree("<table><thead><th>h<tbody><td>1</table>"),
             r#"table(thead(tr(th("h"))) tbody(tr(td("1"))))"#
         );
@@ -622,6 +652,10 @@ mod tests {
         assert_eq!(
             tree("<script>if (a<b) {}</script>"),
             r#"script("if (a<b) {}")"#
+        );
+        assert_eq!(
+            tree("<title>A &amp; <b></title><textarea>&lt;x&gt;</textarea><style>&amp;</style>"),
+            r#"title("A & <b>") textarea("<x>") style("&amp;")"#
         );
     }
 
