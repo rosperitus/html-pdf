@@ -363,7 +363,8 @@ widths in points or percent are respected. A table too wide for the page even at
 does not run off it: its widest columns shrink and the long words in them split. `colspan`, `rowspan` and `caption` work.
 
 **Images.** JPEG goes into the PDF unchanged. PNG without transparency is copied without
-decoding; PNG with an alpha channel is decoded to split out a soft mask. Images are sized by
+decoding; PNG with an alpha channel is decoded to split out a soft mask, and interlaced PNG is
+decoded and stored row by row. GIF shows its first frame, with its transparent color. Images are sized by
 CSS, `width`/`height` attributes or their pixel size (1 px = 0.75 pt), and scaled down to fit
 the line and the page. `srcset` and the `<source>`s of a `<picture>` are tried before `src`,
 densest first, skipping `<source>`s whose `media` is not print or whose `type` is not PNG or
@@ -397,7 +398,7 @@ the document uses, with a ToUnicode map, so text can be searched and copied.
   Russian rules split syllables well; English rules are conservative: they find points at
   common suffixes and prefixes and between two consonants, and miss many others. Other
   languages break at spaces and soft hyphens only.
-- GIF, SVG, WebP and interlaced PNG images are skipped.
+- SVG and WebP images are skipped.
 - Form controls (`input`, `select`) are not drawn; their text content is.
 
 ## Repository
