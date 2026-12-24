@@ -554,6 +554,20 @@ pre { white-space: pre }
 th { text-align: center }
 center { text-align: center }
 hr { border: 1px solid gray; margin: .5em 0 }
+[hidden], datalist, noembed, noframes, rp { display: none }
+listing, plaintext, xmp, menu, dir, hgroup, search, optgroup { display: block }
+listing, plaintext, xmp { font-family: monospace; white-space: pre; margin: 1em 0 }
+menu, dir { margin: 1em 0; padding-left: 40px; list-style-type: disc }
+menu > li, dir > li { display: list-item }
+small { font-size: smaller }
+big { font-size: larger }
+mark { background-color: yellow; color: black }
+q::before { content: '“' }
+q::after { content: '”' }
+q q::before { content: '‘' }
+q q::after { content: '’' }
+fieldset { margin: 0 2px; padding: .35em .75em .625em; border: 2px solid #c0c0c0 }
+legend { padding: 0 2px }
 ";
 
 /// Styles `dom` from the UA sheet, `<style>` elements and `<link rel=stylesheet>`

@@ -160,7 +160,9 @@ through its `exports` field.
 **HTML.** Any tag parses; unknown tags lay out by their CSS `display`. Default styles follow
 browsers for `h1`–`h6`, `p`, `div`, `span`, `b`, `strong`, `i`, `em`, `u`, `s`, `del`, `ins`,
 `a`, `code`, `pre`, `kbd`, `blockquote`, `hr`, `br`, `ul`, `ol`, `li`, `dl`, `dt`, `dd`,
-`table` and its parts, `img`, `figure`, and the HTML5 sectioning elements. The parser
+`table` and its parts, `img`, `figure`, `small`, `big`, `mark`, `q` (curly quotes, single
+when nested), `fieldset` and `legend` (the legend does not cut the border), `menu`, and the
+HTML5 sectioning elements; the `hidden` attribute hides an element. The parser
 implies `html`, `body`, `tbody` and `tr`, closes `p`, `li` and table cells the way browsers do,
 and decodes numeric and common named character references.
 
