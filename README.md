@@ -362,7 +362,9 @@ does not run off it: its widest columns shrink and the long words in them split.
 **Images.** JPEG goes into the PDF unchanged. PNG without transparency is copied without
 decoding; PNG with an alpha channel is decoded to split out a soft mask. Images are sized by
 CSS, `width`/`height` attributes or their pixel size (1 px = 0.75 pt), and scaled down to fit
-the line and the page.
+the line and the page. `srcset` and the `<source>`s of a `<picture>` are tried before `src`,
+densest first, skipping `<source>`s whose `media` is not print or whose `type` is not PNG or
+JPEG; a `2x` image shows at half its pixel size. `sizes` is ignored.
 
 **Document information.** The first `<title>` becomes the PDF title, which viewers show in
 place of the file name, and `<meta name>` `author`, `description`, `keywords` and `generator`

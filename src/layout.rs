@@ -1807,10 +1807,13 @@ impl<'a> Ctx<'a> {
     fn image_box(&mut self, id: usize, avail: f32) -> Option<(usize, f32, f32)> {
         let dom = self.dom;
         let el = dom.element(id)?;
-        let index = self.load_image(el.attr("src")?)?;
+        let (index, density) = image_sources(dom, id)
+            .into_iter()
+            .find_map(|(src, d)| Some((self.load_image(&src)?, d)))?;
         let img = self.images.get(index)?;
-        // Pixels are CSS px.
-        let (nw, nh) = (img.width as f32 * 0.75, img.height as f32 * 0.75);
+        // Pixels are CSS px; a 2x image is half as many px.
+        let px = 0.75 / density;
+        let (nw, nh) = (img.width as f32 * px, img.height as f32 * px);
         let s = self.style(id);
         let attr = |name: &str| {
             let v: f32 = el.attr(name)?.trim().trim_end_matches("px").parse().ok()?;
@@ -3064,6 +3067,66 @@ fn roman(n: i64) -> String {
         while n >= value {
             out.push_str(digits);
             n -= value;
+        }
+    }
+    out
+}
+
+/// Sources to try for `<img>` `id`, best first, with their pixel density:
+/// the `<source>`s of an enclosing `<picture>` whose `media` and `type` fit,
+/// then the image's own `srcset`, then its `src` (HTML §4.8.4.3).
+/// ponytail: the densest candidate wins; `sizes` is ignored and a `w`
+/// descriptor counts as 1x
+fn image_sources(dom: &Dom, id: usize) -> Vec<(String, f32)> {
+    let mut out = Vec::new();
+    // Candidates of one srcset, densest first.
+    let srcset = |set: &str, out: &mut Vec<(String, f32)>| {
+        let mut list: Vec<(String, f32)> = set
+            .split(',')
+            .filter_map(|c| {
+                let mut parts = c.split_whitespace();
+                let url = parts.next()?.to_owned();
+                let d = match parts.next() {
+                    Some(x) if x.ends_with('x') => x.trim_end_matches('x').parse().ok()?,
+                    _ => 1.0,
+                };
+                (d > 0.0 && f32::is_finite(d)).then_some((url, d))
+            })
+            .collect();
+        list.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out.extend(list);
+    };
+    let picture = dom
+        .nodes
+        .get(id)
+        .and_then(|n| n.parent)
+        .filter(|&p| dom.element(p).is_some_and(|e| e.tag == "picture"));
+    if let Some(p) = picture.and_then(|p| dom.nodes.get(p)) {
+        for &c in &p.children {
+            let Some(source) = dom.element(c).filter(|e| e.tag == "source") else {
+                continue;
+            };
+            let media = source.attr("media").is_none_or(crate::css::media_matches);
+            let kind = source.attr("type").is_none_or(|t| {
+                matches!(
+                    t.trim().to_ascii_lowercase().as_str(),
+                    "image/png" | "image/jpeg" | "image/jpg"
+                )
+            });
+            if media
+                && kind
+                && let Some(set) = source.attr("srcset")
+            {
+                srcset(set, &mut out);
+            }
+        }
+    }
+    if let Some(el) = dom.element(id) {
+        if let Some(set) = el.attr("srcset") {
+            srcset(set, &mut out);
+        }
+        if let Some(src) = el.attr("src").filter(|s| !s.trim().is_empty()) {
+            out.push((src.to_owned(), 1.0));
         }
     }
     out
@@ -4478,6 +4541,34 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn picture_sources() {
+        let size = |html: &str| {
+            with_images(&format!("{BODY}{html}"), 1000.0, f32::INFINITY)
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    Item::Image { w, h, .. } => Some((*w, *h)),
+                    _ => None,
+                })
+        };
+        // 400x200 px at 0.75 pt each.
+        assert_eq!(
+            size("<img srcset='none.jpg 3x, a.jpg 2x' src=none.jpg>"),
+            Some((150.0, 75.0))
+        );
+        assert_eq!(
+            size(
+                "<picture><source srcset=none.webp type=image/webp><source media=screen srcset=none.jpg><source srcset='a.jpg 1x'><img src=none.jpg></picture>"
+            ),
+            Some((300.0, 150.0))
+        );
+        assert_eq!(
+            size("<img srcset='a.jpg 0x, a.jpg bad' src=a.jpg>"),
+            Some((300.0, 150.0))
+        );
     }
 
     #[test]

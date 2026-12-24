@@ -798,7 +798,7 @@ fn parse_rules(src: &str, sheet: &mut Sheet, depth: u32) {
 }
 
 /// ponytail: media features are not evaluated; only `print` queries may carry them
-fn media_matches(query: &str) -> bool {
+pub(crate) fn media_matches(query: &str) -> bool {
     let query = query.to_ascii_lowercase();
     query.trim().is_empty()
         || split_top(&query, |c| c == ',').iter().any(|q| {
