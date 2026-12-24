@@ -1,7 +1,8 @@
 //! `cargo run --example render -- in.html out.pdf font.ttf [more fonts...]`
 //!
-//! Images load from paths relative to the HTML file.
-use html_pdf::{Font, Options, render};
+//! Images load from paths relative to the HTML file. `PDF_PASSWORD=secret`
+//! in the environment encrypts the output with that user password.
+use html_pdf::{Encryption, Font, Options, render};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -20,6 +21,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .to_owned();
     let mut opts = Options::new(fonts);
     opts.resources = Some(Box::new(move |src| std::fs::read(dir.join(src)).ok()));
+    if let Ok(password) = std::env::var("PDF_PASSWORD") {
+        opts.encryption = Some(Encryption {
+            user_password: password,
+            owner_password: "owner".into(),
+            allow_print: true,
+            ..Encryption::default()
+        });
+    }
     std::fs::write(output, render(&html, &opts)?)?;
     Ok(())
 }

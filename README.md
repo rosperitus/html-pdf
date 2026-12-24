@@ -60,8 +60,30 @@ std::fs::write("report.pdf", pdf)?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-An image that the loader cannot provide, or that is not a JPEG or PNG, is left out, the way a
-browser leaves out a broken image.
+An image that the loader cannot provide, or that is not a JPEG, PNG, GIF or SVG, is left out,
+the way a browser leaves out a broken image.
+
+### Passwords
+
+`opts.encryption` encrypts the PDF with AES-128 (the standard security handler, revision 4,
+read by PDF 1.6 and later viewers). The user password opens the document; an empty one opens
+it without a prompt and only the permissions apply. Printing, copying and changes stay off
+unless allowed; the owner password lifts these restrictions. Passwords take Latin-1 characters.
+
+```rust,no_run
+use html_pdf::{Encryption, Font, Options, render};
+
+let font = std::fs::read("NotoSans-Regular.ttf")?;
+let mut opts = Options::new(vec![Font::new(&font)?]);
+opts.encryption = Some(Encryption {
+    user_password: "open-me".into(),
+    owner_password: "admin".into(),
+    allow_print: true,
+    ..Encryption::default()
+});
+std::fs::write("secret.pdf", render("<p>Salaries</p>", &opts)?)?;
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
 
 ### Errors
 
@@ -98,6 +120,11 @@ const pdf = render(html, {
   pageSize: [595.28, 841.89],       // points; A4 by default
   margin: 28.35,                    // points; one number or [top, right, bottom, left]
   resources: (src) => images.get(src), // bytes for <img src> or <link href>, or undefined to skip
+  encryption: {                     // AES-128 passwords; restrictions apply without the owner password
+    userPassword: 'open-me',        // '' opens without a prompt
+    ownerPassword: 'admin',
+    allowPrint: true,               // allowCopy, allowModify: false unless given
+  },
 });
 ```
 

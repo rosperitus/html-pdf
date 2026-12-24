@@ -9,6 +9,7 @@
 //! ```
 
 mod bidi;
+mod crypt;
 mod css;
 mod error;
 mod font;
@@ -59,6 +60,38 @@ pub struct Options<'a> {
     /// attribute value comes as written. JPEG and PNG are supported; images
     /// and stylesheets that fail to load or decode are left out.
     pub resources: Option<Loader<'a>>,
+    /// Password protection: AES-128, PDF 1.6 and later readers.
+    pub encryption: Option<Encryption>,
+}
+
+/// Passwords and permissions of an encrypted PDF.
+#[derive(Clone, Debug, Default)]
+pub struct Encryption {
+    /// Needed to open the document; empty opens it without asking.
+    pub user_password: String,
+    /// Lifts the restrictions below; empty means the user password.
+    pub owner_password: String,
+    pub allow_print: bool,
+    pub allow_copy: bool,
+    pub allow_modify: bool,
+}
+
+impl Encryption {
+    /// The `/P` permission bits (ISO 32000-1 §7.6.3.2, Table 22).
+    fn permissions(&self) -> u32 {
+        let mut p = 0;
+        if self.allow_print {
+            p |= 1 << 2 | 1 << 11;
+        }
+        if self.allow_modify {
+            p |= 1 << 3 | 1 << 5 | 1 << 8 | 1 << 10;
+        }
+        if self.allow_copy {
+            p |= 1 << 4;
+        }
+        // Text extraction for accessibility stays allowed.
+        p | 1 << 9
+    }
 }
 
 impl<'a> Options<'a> {
@@ -70,6 +103,7 @@ impl<'a> Options<'a> {
             page_size: (595.28, 841.89),
             margin: [cm; 4],
             resources: None,
+            encryption: None,
         }
     }
 }
@@ -957,6 +991,9 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     doc.info = info;
     doc.lang = lang;
     doc.attachments = attachments;
+    if let Some(e) = &opts.encryption {
+        doc.encrypt(&e.user_password, &e.owner_password, e.permissions());
+    }
     for img in images {
         doc.add_image(img);
     }
@@ -1430,6 +1467,41 @@ mod tests {
         assert!(text.contains(" 0 R /Info "));
         let bare = render("<p>x", &opts).unwrap();
         assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
+    }
+
+    #[test]
+    fn encrypted_output() {
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let mut opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let html = "<title>Secret title</title><a href='https://example.com/x'>link</a>";
+        let plain = render(html, &opts).unwrap();
+        assert!(!plain.windows(8).any(|w| w == b"/Encrypt"));
+        opts.encryption = Some(Encryption {
+            user_password: "pw".into(),
+            allow_print: true,
+            ..Encryption::default()
+        });
+        let pdf = render(html, &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(
+            text.contains("/Filter /Standard /V 4 /R 4") && text.contains("/CFM /AESV2"),
+            "{text}"
+        );
+        assert!(text.contains("/Encrypt ") && text.contains("/ID [<"));
+        // Strings and streams are unreadable: no title, no URI, no text operators.
+        assert!(
+            !text.contains("example.com") && !text.contains("FEFF0053") && !text.contains(" Tf")
+        );
+        // Print allowed: bits 3 and 12 with the fixed ones, copying not.
+        assert!(
+            text.contains(&format!(
+                "/P {}",
+                (0xFFFF_F0C0u32 | 1 << 2 | 1 << 11 | 1 << 9) as i32
+            )),
+            "{text}"
+        );
+        // The same document encrypts to the same bytes.
+        assert_eq!(render(html, &opts).unwrap(), pdf);
     }
 
     #[test]

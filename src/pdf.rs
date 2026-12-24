@@ -32,6 +32,8 @@ pub struct Document<'f> {
     pub lang: Option<String>,
     /// Files embedded in the document (§7.11.4).
     pub attachments: Vec<Attachment>,
+    /// Passwords and permission bits, when the document is encrypted.
+    encryption: Option<(String, String, u32)>,
     kerns: KernCache,
 }
 
@@ -124,6 +126,7 @@ impl<'f> Document<'f> {
             info: Vec::new(),
             lang: None,
             attachments: Vec::new(),
+            encryption: None,
             kerns: KernCache::new(),
         }
     }
@@ -443,8 +446,28 @@ impl<'f> Document<'f> {
         let _ = writeln!(page.content, "{paint} Q");
     }
 
+    /// Protects the document with passwords `user` and `owner`, allowing `permissions`.
+    pub fn encrypt(&mut self, user: &str, owner: &str, permissions: u32) {
+        self.encryption = Some((user.to_owned(), owner.to_owned(), permissions));
+    }
+
     pub fn finish(self) -> Vec<u8> {
         let mut w = Writer::default();
+        // The file identifier: a digest of the content, the same for the same document.
+        let id = self.encryption.as_ref().map(|_| {
+            let mut all = Vec::new();
+            for p in &self.pages {
+                all.extend_from_slice(p.content.as_bytes());
+            }
+            for (k, v) in &self.info {
+                all.extend_from_slice(k.as_bytes());
+                all.extend_from_slice(v.as_bytes());
+            }
+            crate::crypt::md5(&all)
+        });
+        if let (Some((user, owner, p)), Some(id)) = (&self.encryption, &id) {
+            w.security = Some((crate::crypt::Security::new(user, owner, *p, id), *id));
+        }
         w.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
 
         // Fixed object numbers: 1 catalog, 2 page tree, 3 shared resources,
@@ -1043,6 +1066,8 @@ struct Writer {
     out: Vec<u8>,
     /// Byte offset of each object; index is object number - 1.
     offsets: Vec<usize>,
+    /// Encryption keys and the file identifier, when encrypting.
+    security: Option<(crate::crypt::Security, [u8; 16])>,
 }
 
 impl Writer {
@@ -1056,14 +1081,30 @@ impl Writer {
     }
 
     fn obj(&mut self, id: usize, body: &str) {
+        let body = match &self.security {
+            Some((sec, _)) => crate::crypt::encrypt_strings(sec, id, body),
+            None => body.to_owned(),
+        };
         self.start(id);
         self.out.extend_from_slice(body.as_bytes());
         self.out.extend_from_slice(b"\nendobj\n");
     }
 
+    /// Stream data and dictionary entries as written: encrypted when encrypting.
+    fn sealed(&self, id: usize, dict: &str, data: Vec<u8>) -> (String, Vec<u8>) {
+        match &self.security {
+            Some((sec, _)) => (
+                crate::crypt::encrypt_strings(sec, id, dict),
+                // Strings in the dictionary take the first numbers; the data its own.
+                sec.encrypt(id, usize::MAX, &data),
+            ),
+            None => (dict.to_owned(), data),
+        }
+    }
+
     /// Flate-compressed stream; `extra` goes into its dictionary.
     fn stream(&mut self, id: usize, extra: &str, data: &[u8]) {
-        let data = compress_to_vec_zlib(data, 6);
+        let (extra, data) = self.sealed(id, extra, compress_to_vec_zlib(data, 6));
         self.start(id);
         self.out.extend_from_slice(
             format!(
@@ -1078,6 +1119,8 @@ impl Writer {
 
     /// Stream whose data is already encoded as `dict` says.
     fn raw_stream(&mut self, id: usize, dict: &str, data: &[u8]) {
+        let (dict, data) = self.sealed(id, dict, data.to_vec());
+        let data = data.as_slice();
         self.start(id);
         self.out
             .extend_from_slice(format!("<< {dict} /Length {} >>\nstream\n", data.len()).as_bytes());
@@ -1086,8 +1129,15 @@ impl Writer {
     }
 
     fn finish(mut self, info: Option<usize>) -> Vec<u8> {
+        // The encryption dictionary goes last, unencrypted itself.
+        let mut info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
+        if let Some((sec, id)) = self.security.take() {
+            let n = self.offsets.len() + 1;
+            self.obj(n, &sec.dict());
+            let hex: String = id.iter().map(|b| format!("{b:02X}")).collect();
+            let _ = write!(info, " /Encrypt {n} 0 R /ID [<{hex}> <{hex}>]");
+        }
         let xref = self.out.len();
-        let info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);
         for off in &self.offsets {
             // Offset 0 is the header, so it marks an unused object number.
