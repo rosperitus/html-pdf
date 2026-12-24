@@ -242,7 +242,7 @@ Level 3; `!important` and `inherit` work as in CSS 2.1. A rule with any other se
 the `i` flag in `[a=b i]`) is dropped whole, as the CSS spec requires.
 
 **Properties.** `display`, `margin`, `padding`, `border` (all styles: `double` as two lines,
-`groove`, `ridge`, `inset` and `outset` shaded from the top left; corners are not mitered), `border-radius` (circular corners, on boxes and images; borders of several colors
+`groove`, `ridge`, `inset` and `outset` shaded from the top left; corners are not mitered), `border-radius` (circular or elliptical with `/`, percentages of each side, on boxes and images; borders of several colors
 or styles keep square corners), `box-shadow` (the first outer shadow, blur drawn as layers;
 it shows through transparent backgrounds), `outline` and `outline-offset` (painted under the
 content, not over it), `opacity` (on blocks and images; each part of a box

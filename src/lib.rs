@@ -163,7 +163,7 @@ impl Pager {
         let (y0, y1) = (y.max(top), (y + h).min(top + self.page_h));
         let (first, last) = (y0 <= y + 0.01, y1 >= y + h - 0.01);
         let [tl, tr, br, bl] = radii;
-        let keep = |r: f32, on: bool| if on { r } else { 0.0 };
+        let keep = |r: [f32; 2], on: bool| if on { r } else { [0.0; 2] };
         Item::Clip {
             x,
             y: y0,
@@ -705,10 +705,10 @@ fn paginate_run(
                         w,
                         h: y1 - y0,
                         radii: [
-                            if first { tl } else { 0.0 },
-                            if first { tr } else { 0.0 },
-                            if last { br } else { 0.0 },
-                            if last { bl } else { 0.0 },
+                            if first { tl } else { [0.0; 2] },
+                            if first { tr } else { [0.0; 2] },
+                            if last { br } else { [0.0; 2] },
+                            if last { bl } else { [0.0; 2] },
                         ],
                         color,
                         ring: ring.map(|[t, r, b, l]| {
@@ -746,7 +746,7 @@ fn paginate_run(
                     }
                     let (first, last) = (y0 <= y + 0.01, y1 >= y + h - 0.01);
                     let [tl, tr, br, bl] = radii;
-                    let keep = |r: f32, on: bool| if on { r } else { 0.0 };
+                    let keep = |r: [f32; 2], on: bool| if on { r } else { [0.0; 2] };
                     let piece = Item::Background {
                         x,
                         y: y0,
@@ -1173,7 +1173,7 @@ mod tests {
             assert_eq!(depth, 0, "page {i}");
         }
         // Inner pages open both clips, square where the page cuts them.
-        let clips: Vec<[f32; 4]> = paged.pages[1]
+        let clips: Vec<layout::Radii> = paged.pages[1]
             .items
             .iter()
             .filter_map(|i| match i {
@@ -1181,12 +1181,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(clips, [[0.0; 4], [0.0; 4]]);
+        assert_eq!(clips, [[[0.0; 2]; 4], [[0.0; 2]; 4]]);
         let first = paged.pages[0].items.iter().find_map(|i| match i {
             Item::Clip { radii, .. } => Some(*radii),
             _ => None,
         });
-        assert_eq!(first, Some([9.0, 9.0, 0.0, 0.0]));
+        assert_eq!(first, Some([[9.0; 2], [9.0; 2], [0.0; 2], [0.0; 2]]));
     }
 
     #[test]

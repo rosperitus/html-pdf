@@ -132,7 +132,7 @@ impl<'f> Document<'f> {
     }
 
     /// Clips what follows, until [`Document::unclip`], to a rounded rectangle.
-    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) {
+    pub fn clip(&mut self, x: f32, y: f32, w: f32, h: f32, radii: crate::layout::Radii) {
         let Some(page) = self.pages.last_mut() else {
             return;
         };
@@ -222,7 +222,7 @@ impl<'f> Document<'f> {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: crate::layout::Radii,
         color: Color,
         ring: Option<[f32; 4]>,
     ) {
@@ -236,13 +236,7 @@ impl<'f> Document<'f> {
             Some([t, r, b, l]) => {
                 let (iw, ih) = (w - l - r, h - t - b);
                 if iw > 0.0 && ih > 0.0 {
-                    let [tl, tr, br, bl] = radii;
-                    let inner = [
-                        (tl - t.max(l)).max(0.0),
-                        (tr - t.max(r)).max(0.0),
-                        (br - b.max(r)).max(0.0),
-                        (bl - b.max(l)).max(0.0),
-                    ];
+                    let inner = crate::layout::inner_radii(radii, [t, r, b, l]);
                     rounded_path(&mut page.content, height, x + l, y + t, iw, ih, inner);
                 }
                 "f*"
@@ -348,7 +342,7 @@ impl<'f> Document<'f> {
         w: f32,
         h: f32,
         index: usize,
-        radii: [f32; 4],
+        radii: crate::layout::Radii,
         alpha: u8,
     ) {
         let Some(page) = self.pages.last_mut() else {
@@ -360,7 +354,7 @@ impl<'f> Document<'f> {
             if alpha != page.alpha {
                 set_alpha(&mut page.content, alpha, &mut self.alphas);
             }
-            if radii.iter().any(|&r| r > 0.0) {
+            if radii.iter().flatten().any(|&r| r > 0.0) {
                 let height = page.height;
                 rounded_path(&mut page.content, height, x, y, w, h, radii);
                 page.content.push_str("W n ");
@@ -380,7 +374,7 @@ impl<'f> Document<'f> {
     pub fn background(
         &mut self,
         (x, y, w, h): (f32, f32, f32, f32),
-        radii: [f32; 4],
+        radii: crate::layout::Radii,
         fill: &Fill,
         alpha: u8,
     ) {
@@ -763,10 +757,18 @@ fn write_outline(
 /// UTF-16BE hex string with a byte order mark (§7.9.2.2).
 /// Appends a closed rounded-rectangle subpath; `y` grows down from the top
 /// of a page `page_h` tall. Corners are cubic Béziers.
-fn rounded_path(out: &mut String, page_h: f32, x: f32, y: f32, w: f32, h: f32, r: [f32; 4]) {
-    // Control point distance for a quarter circle.
+fn rounded_path(
+    out: &mut String,
+    page_h: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r: crate::layout::Radii,
+) {
+    // Control point distance for a quarter circle, or ellipse.
     const K: f32 = 0.552_284_8;
-    let [tl, tr, br, bl] = r;
+    let [[tlx, tly], [trx, try_], [brx, bry], [blx, bly]] = r;
     let p = |x: f32, y: f32| format!("{} {}", num(x), num(page_h - y));
     // A corner from `a` to `b` around the box corner `c`.
     let corner = |a: (f32, f32), b: (f32, f32), c: (f32, f32)| {
@@ -775,15 +777,15 @@ fn rounded_path(out: &mut String, page_h: f32, x: f32, y: f32, w: f32, h: f32, r
         format!("{} {} {} c ", p(c1.0, c1.1), p(c2.0, c2.1), p(b.0, b.1))
     };
     let (r, b) = (x + w, y + h);
-    out.push_str(&format!("{} m ", p(x + tl, y)));
-    out.push_str(&format!("{} l ", p(r - tr, y)));
-    out.push_str(&corner((r - tr, y), (r, y + tr), (r, y)));
-    out.push_str(&format!("{} l ", p(r, b - br)));
-    out.push_str(&corner((r, b - br), (r - br, b), (r, b)));
-    out.push_str(&format!("{} l ", p(x + bl, b)));
-    out.push_str(&corner((x + bl, b), (x, b - bl), (x, b)));
-    out.push_str(&format!("{} l ", p(x, y + tl)));
-    out.push_str(&corner((x, y + tl), (x + tl, y), (x, y)));
+    out.push_str(&format!("{} m ", p(x + tlx, y)));
+    out.push_str(&format!("{} l ", p(r - trx, y)));
+    out.push_str(&corner((r - trx, y), (r, y + try_), (r, y)));
+    out.push_str(&format!("{} l ", p(r, b - bry)));
+    out.push_str(&corner((r, b - bry), (r - brx, b), (r, b)));
+    out.push_str(&format!("{} l ", p(x + blx, b)));
+    out.push_str(&corner((x + blx, b), (x, b - bly), (x, b)));
+    out.push_str(&format!("{} l ", p(x, y + tly)));
+    out.push_str(&corner((x, y + tly), (x + tlx, y), (x, y)));
     out.push_str("h ");
 }
 

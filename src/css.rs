@@ -470,7 +470,8 @@ pub enum Decl {
     /// `None` is `currentColor`.
     BorderColor(usize, Option<Color>),
     /// Corner radius: top-left, top-right, bottom-right, bottom-left.
-    BorderRadius(usize, Length),
+    /// A corner's horizontal and vertical radius.
+    BorderRadius(usize, [Length; 2]),
     Width(Length),
     Height(Length),
     /// `Both` never appears for `float`.
@@ -1539,26 +1540,30 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             ])
         }
         "border-radius" => {
-            // ponytail: elliptical radii after '/' are dropped; corners are circular
-            let circular = value.split('/').next().unwrap_or(value);
-            let parts: Vec<Length> = split_ws(circular)
-                .into_iter()
-                .map(non_negative)
-                .collect::<Option<_>>()?;
-            let get = |i: usize| parts.get(i).copied();
-            let [tl, tr, br, bl] = match parts.len() {
-                1 => [get(0)?; 4],
-                2 => [get(0)?, get(1)?, get(0)?, get(1)?],
-                3 => [get(0)?, get(1)?, get(2)?, get(1)?],
-                4 => [get(0)?, get(1)?, get(2)?, get(3)?],
-                _ => return None,
+            // Horizontal radii, then after '/' vertical ones (CSS Backgrounds §5.1).
+            let corners = |list: &str| -> Option<[Length; 4]> {
+                let parts: Vec<Length> = split_ws(list)
+                    .into_iter()
+                    .map(non_negative)
+                    .collect::<Option<_>>()?;
+                let get = |i: usize| parts.get(i).copied();
+                Some(match parts.len() {
+                    1 => [get(0)?; 4],
+                    2 => [get(0)?, get(1)?, get(0)?, get(1)?],
+                    3 => [get(0)?, get(1)?, get(2)?, get(1)?],
+                    4 => [get(0)?, get(1)?, get(2)?, get(3)?],
+                    _ => return None,
+                })
             };
-            Some(vec![
-                Decl::BorderRadius(0, tl),
-                Decl::BorderRadius(1, tr),
-                Decl::BorderRadius(2, br),
-                Decl::BorderRadius(3, bl),
-            ])
+            let (h, v) = match value.split_once('/') {
+                Some((h, v)) => (corners(h)?, corners(v)?),
+                None => (corners(value)?, corners(value)?),
+            };
+            Some(
+                (0..4)
+                    .map(|i| Decl::BorderRadius(i, [h[i], v[i]]))
+                    .collect(),
+            )
         }
         "border-top-left-radius"
         | "border-top-right-radius"
@@ -1567,8 +1572,13 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             let corner = ["top-left", "top-right", "bottom-right", "bottom-left"]
                 .iter()
                 .position(|c| name.contains(c))?;
-            let first = split_ws(value).into_iter().next()?;
-            one(Decl::BorderRadius(corner, non_negative(first)?))
+            let parts = split_ws(value);
+            let (h, v) = match parts.as_slice() {
+                [a] => (non_negative(a)?, non_negative(a)?),
+                [a, b] => (non_negative(a)?, non_negative(b)?),
+                _ => return None,
+            };
+            one(Decl::BorderRadius(corner, [h, v]))
         }
         "float" if value == "footnote" => Some(vec![Decl::Float(Side::None), Decl::Footnote(true)]),
         "float" | "clear" => {

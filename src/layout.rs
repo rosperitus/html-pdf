@@ -21,6 +21,9 @@ use crate::style::{Size, Style};
 /// Loads the bytes behind an `<img src>` that is not a `data:` URI, or a stylesheet `href`.
 pub type Resolve<'a> = &'a dyn Fn(&str) -> Option<Vec<u8>>;
 
+/// Horizontal and vertical radius of each corner, clockwise from the top left.
+pub type Radii = [[f32; 2]; 4];
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Item {
     Rect {
@@ -50,7 +53,7 @@ pub enum Item {
         h: f32,
         image: usize,
         /// Corner radii it is clipped to.
-        radii: [f32; 4],
+        radii: Radii,
         /// Opacity, 255 opaque.
         alpha: u8,
     },
@@ -62,7 +65,7 @@ pub enum Item {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: Radii,
         color: Color,
         ring: Option<[f32; 4]>,
         /// A box-shadow layer: ink that never adds a page of its own.
@@ -108,7 +111,7 @@ pub enum Item {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: Radii,
         fill: Fill,
         alpha: u8,
     },
@@ -119,7 +122,7 @@ pub enum Item {
         y: f32,
         w: f32,
         h: f32,
-        radii: [f32; 4],
+        radii: Radii,
     },
     Unclip,
     /// Where the call of footnote `note` is; the note goes to the bottom
@@ -1705,18 +1708,13 @@ impl<'a> Ctx<'a> {
             *slot = rect;
         }
         if clips {
-            let [tl, tr, br_, bl_] = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+            let [tl, tr, br_, bl_] = if s.rounded() {
                 corner_radii(s.border_radius, bw, bh)
             } else {
-                [0.0; 4]
+                [[0.0; 2]; 4]
             };
             // The padding box: radii shrink by the border widths.
-            let radii = [
-                (tl - bt.max(bl)).max(0.0),
-                (tr - bt.max(br)).max(0.0),
-                (br_ - bb.max(br)).max(0.0),
-                (bl_ - bb.max(bl)).max(0.0),
-            ];
+            let radii = inner_radii([tl, tr, br_, bl_], [bt, br, bb, bl]);
             if let Some(slot) = self.items.get_mut(clip_at) {
                 *slot = Item::Clip {
                     x: bx + bl,
@@ -2111,8 +2109,7 @@ impl<'a> Ctx<'a> {
                     || s.box_shadow.is_some()
                     || s.outline.1 != BorderStyle::None
                     || s.background_image.is_some()
-                    || (s.background.is_some()
-                        && s.border_radius.iter().any(|r| *r != Size::Pt(0.0)));
+                    || (s.background.is_some() && s.rounded());
                 // A boxed element draws its own background, under its text.
                 let inner_bg = match (boxed, s.background) {
                     (true, Some(_)) => None,
@@ -3182,19 +3179,52 @@ fn place_lines(
 
 /// Corner radii for a `w` by `h` box, percentages of the smaller side,
 /// scaled down together when adjacent ones would overlap (CSS Backgrounds §5.5).
-fn corner_radii(r: [Size; 4], w: f32, h: f32) -> [f32; 4] {
-    let r = r.map(|v| match v {
+fn corner_radii(r: [[Size; 2]; 4], w: f32, h: f32) -> Radii {
+    let len = |v: Size, side: f32| match v {
         Size::Pt(p) => p.max(0.0),
-        Size::Percent(p) => (p * w.min(h) / 100.0).max(0.0),
+        Size::Percent(p) => (p * side / 100.0).max(0.0),
         Size::Auto => 0.0,
+    };
+    // A corner with either radius zero is square.
+    let r = r.map(|[x, y]| {
+        let (x, y) = (len(x, w), len(y, h));
+        if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] }
     });
     let [tl, tr, br, bl] = r;
     let fit = |side: f32, sum: f32| if sum > side { side / sum } else { 1.0 };
-    let f = fit(w, tl + tr)
-        .min(fit(w, bl + br))
-        .min(fit(h, tl + bl))
-        .min(fit(h, tr + br));
-    r.map(|v| v * f)
+    let f = fit(w, tl[0] + tr[0])
+        .min(fit(w, bl[0] + br[0]))
+        .min(fit(h, tl[1] + bl[1]))
+        .min(fit(h, tr[1] + br[1]));
+    r.map(|[x, y]| [x * f, y * f])
+}
+
+/// Radii of the box inside borders `[top, right, bottom, left]` wide
+/// (CSS Backgrounds §5.2).
+pub fn inner_radii(r: Radii, [t, rw, b, l]: [f32; 4]) -> Radii {
+    let shrink = |[x, y]: [f32; 2], dx: f32, dy: f32| {
+        let (x, y) = ((x - dx).max(0.0), (y - dy).max(0.0));
+        if x > 0.0 && y > 0.0 { [x, y] } else { [0.0; 2] }
+    };
+    let [tl, tr, br, bl] = r;
+    [
+        shrink(tl, l, t),
+        shrink(tr, rw, t),
+        shrink(br, rw, b),
+        shrink(bl, l, b),
+    ]
+}
+
+/// Radii grown by `d` on every side, for outlines and shadows; square
+/// corners stay square.
+fn grown_radii(r: Radii, d: f32, w: f32, h: f32) -> Radii {
+    r.map(|[x, y]| {
+        if x > 0.0 && y > 0.0 {
+            [(x + d).clamp(0.0, w / 2.0), (y + d).clamp(0.0, h / 2.0)]
+        } else {
+            [0.0; 2]
+        }
+    })
 }
 
 /// `text` after `text-transform`; `word_start` says whether the text that
@@ -3232,22 +3262,22 @@ fn decor(
     img: Option<(usize, f32, f32)>,
 ) -> Vec<Item> {
     let mut widths = s.border_width;
-    let mut radii = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
+    let mut radii = if s.rounded() {
         corner_radii(s.border_radius, w, h)
     } else {
-        [0.0; 4]
+        [[0.0; 2]; 4]
     };
     if cut[0] {
         widths[3] = 0.0;
-        radii[0] = 0.0;
-        radii[3] = 0.0;
+        radii[0] = [0.0; 2];
+        radii[3] = [0.0; 2];
     }
     if cut[1] {
         widths[1] = 0.0;
-        radii[1] = 0.0;
-        radii[2] = 0.0;
+        radii[1] = [0.0; 2];
+        radii[2] = [0.0; 2];
     }
-    let rounded = s.border_radius.iter().any(|r| *r != Size::Pt(0.0));
+    let rounded = s.rounded();
     let [bt, br, bb, bl] = widths;
     let borders: Vec<usize> = (0..4).filter(|&i| widths[i] > 0.0).collect();
     let color = |side: usize| {
@@ -3508,7 +3538,7 @@ fn outline(
     out: &mut Vec<Item>,
     s: &Style,
     (x, y, w, h): (f32, f32, f32, f32),
-    radii: [f32; 4],
+    radii: Radii,
     cut: [bool; 2],
 ) {
     let (ow, style, color, offset) = s.outline;
@@ -3520,7 +3550,7 @@ fn outline(
     let left = if cut[0] { x } else { x - d };
     let right = if cut[1] { x + w } else { x + w + d };
     let (oy, ow_, oh) = (y - d, (right - left).max(0.0), (h + 2.0 * d).max(0.0));
-    if style == BorderStyle::Solid && radii.iter().any(|r| *r > 0.0) {
+    if style == BorderStyle::Solid && radii.iter().flatten().any(|r| *r > 0.0) {
         let widths = [
             ow,
             if cut[1] { 0.0 } else { ow },
@@ -3532,13 +3562,7 @@ fn outline(
             y: oy,
             w: ow_,
             h: oh,
-            radii: radii.map(|r| {
-                if r > 0.0 {
-                    (r + d).max(0.0).min(ow_.min(oh) / 2.0)
-                } else {
-                    0.0
-                }
-            }),
+            radii: grown_radii(radii, d, ow_, oh),
             color,
             ring: Some(widths),
             shadow: false,
@@ -3563,7 +3587,7 @@ fn outline(
 fn shadow(
     out: &mut Vec<Item>,
     (x, y, w, h): (f32, f32, f32, f32),
-    radii: [f32; 4],
+    radii: Radii,
     blur: f32,
     spread: f32,
     color: Color,
@@ -3589,7 +3613,7 @@ fn shadow(
             y: y - grow,
             w,
             h,
-            radii: radii.map(|r| (r + grow).max(0.0).min(w.min(h) / 2.0)),
+            radii: grown_radii(radii, grow, w, h),
             color,
             ring: None,
             shadow: true,
@@ -3970,18 +3994,46 @@ mod tests {
 
     #[test]
     fn rounded_corners() {
-        // Overlapping radii shrink together; percentages use the shorter side.
-        assert_eq!(corner_radii([Size::Pt(30.0); 4], 40.0, 100.0), [20.0; 4]);
+        // Overlapping radii shrink together; percentages are of each side.
         assert_eq!(
-            corner_radii([Size::Percent(50.0); 4], 40.0, 100.0),
-            [20.0; 4]
+            corner_radii([[Size::Pt(30.0); 2]; 4], 40.0, 100.0),
+            [[20.0; 2]; 4]
+        );
+        assert_eq!(
+            corner_radii([[Size::Percent(50.0); 2]; 4], 40.0, 100.0),
+            [[20.0, 50.0]; 4]
+        );
+        // A zero radius on either axis squares the corner.
+        let r = [
+            [Size::Pt(4.0), Size::Pt(0.0)],
+            [Size::Pt(4.0); 2],
+            [Size::Pt(0.0); 2],
+            [Size::Pt(0.0); 2],
+        ];
+        assert_eq!(corner_radii(r, 40.0, 40.0)[0], [0.0; 2]);
+        // Borders shrink the inner radii per axis.
+        assert_eq!(
+            inner_radii([[10.0, 4.0]; 4], [2.0, 3.0, 5.0, 1.0]),
+            [[9.0, 2.0], [7.0, 2.0], [0.0, 0.0], [0.0, 0.0]]
+        );
+        let l = lay(
+            "<div style='border-radius: 10pt 4pt / 5pt; height: 20pt; background: red'></div>",
+            200.0,
+        );
+        let radii = l.items.iter().find_map(|i| match i {
+            Item::Round { radii, .. } => Some(*radii),
+            _ => None,
+        });
+        assert_eq!(
+            radii,
+            Some([[10.0, 5.0], [4.0, 5.0], [10.0, 5.0], [4.0, 5.0]])
         );
         let l = lay(
             "<div style='border: 2pt solid red; border-radius: 6pt; background: blue; height: 20pt'></div>\
              <div style='border: 2pt solid red; border-left-color: green; border-radius: 6pt'></div>",
             200.0,
         );
-        let rounds: Vec<(Option<[f32; 4]>, [f32; 4])> = l
+        let rounds: Vec<(Option<[f32; 4]>, Radii)> = l
             .items
             .iter()
             .filter_map(|i| match i {
@@ -3990,7 +4042,10 @@ mod tests {
             })
             .collect();
         // Background and one ring for the one-color border.
-        assert_eq!(rounds, [(None, [6.0; 4]), (Some([2.0; 4]), [6.0; 4])]);
+        assert_eq!(
+            rounds,
+            [(None, [[6.0; 2]; 4]), (Some([2.0; 4]), [[6.0; 2]; 4])]
+        );
         // Two border colors: square sides.
         let rects = l
             .items

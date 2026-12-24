@@ -31,7 +31,8 @@ pub struct Style {
     pub border_color: [Option<Color>; 4],
     pub border_style: [BorderStyle; 4],
     /// Top-left, top-right, bottom-right, bottom-left.
-    pub border_radius: [Size; 4],
+    /// Horizontal and vertical radius of each corner, from the top left.
+    pub border_radius: [[Size; 2]; 4],
     /// Offset x and y, blur and spread in points, and color.
     pub box_shadow: Option<([f32; 4], Color)>,
     /// Outline width, style, color (`None` is currentcolor) and offset.
@@ -161,6 +162,13 @@ impl Default for FlexStyle {
 const INITIAL_FONT_SIZE: f32 = 12.0;
 
 impl Style {
+    pub fn rounded(&self) -> bool {
+        self.border_radius
+            .iter()
+            .flatten()
+            .any(|r| *r != Size::Pt(0.0))
+    }
+
     pub fn initial() -> Style {
         Style {
             display: Display::Inline,
@@ -169,7 +177,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
-            border_radius: [Size::Pt(0.0); 4],
+            border_radius: [[Size::Pt(0.0); 2]; 4],
             box_shadow: None,
             outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
@@ -239,7 +247,7 @@ impl Style {
             border_width: [0.0; 4],
             border_color: [None; 4],
             border_style: [BorderStyle::None; 4],
-            border_radius: [Size::Pt(0.0); 4],
+            border_radius: [[Size::Pt(0.0); 2]; 4],
             box_shadow: None,
             outline: (2.25, BorderStyle::None, None, 0.0),
             opacity: 1.0,
@@ -1400,7 +1408,11 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Clear(c) => s.clear = *c,
         Decl::Position(p) => s.position = *p,
         Decl::Inset(side, l) => set(&mut s.inset, *side, size(*l)),
-        Decl::BorderRadius(corner, l) => set(&mut s.border_radius, *corner, size(*l)),
+        Decl::BorderRadius(corner, [h, v]) => {
+            if let Some(c) = s.border_radius.get_mut(*corner) {
+                *c = [size(*h), size(*v)];
+            }
+        }
         Decl::MinWidth(l) => s.min_width = size(*l),
         Decl::MaxWidth(l) => s.max_width = size(*l),
         Decl::MinHeight(l) => s.min_height = size(*l),
