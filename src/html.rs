@@ -223,6 +223,7 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
     }
 
     let raw_text = RAW_TEXT.contains(&tag.as_str());
+    let rcdata = tag == "title" || tag == "textarea";
     let close = format!("</{tag}");
     // A newline right after <pre> is not content.
     if tag == "pre" {
@@ -240,7 +241,13 @@ fn start_tag(src: &str, i: usize, b: &mut Builder) -> usize {
     }
     if raw_text {
         let end = find_ci(bytes, i, close.as_bytes()).unwrap_or(src.len());
-        b.raw_text(&src[i..end]);
+        // RCDATA elements decode character references (WHATWG 13.2.5.2).
+        let text = &src[i..end];
+        if rcdata {
+            b.raw_text(&decode(text));
+        } else {
+            b.raw_text(text);
+        }
         b.pop();
         i = find(bytes, end, b">").map_or(src.len(), |e| e + 1);
     }
@@ -645,6 +652,10 @@ mod tests {
         assert_eq!(
             tree("<script>if (a<b) {}</script>"),
             r#"script("if (a<b) {}")"#
+        );
+        assert_eq!(
+            tree("<title>A &amp; <b></title><textarea>&lt;x&gt;</textarea><style>&amp;</style>"),
+            r#"title("A & <b>") textarea("<x>") style("&amp;")"#
         );
     }
 
