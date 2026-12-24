@@ -178,6 +178,7 @@ pub struct Selector {
 pub enum PseudoElement {
     Before,
     After,
+    Marker,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -463,6 +464,8 @@ pub enum Decl {
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
     WordSpacing(Length),
+    /// `list-style-position: inside`.
+    ListInside(bool),
     BgImage(Option<Rc<BgImage>>),
     BgSize(BgSize),
     BgPosition([Length; 2]),
@@ -1158,6 +1161,7 @@ fn pseudo(chars: &mut Peekable<Chars>) -> Option<Pseudo> {
     match name.as_str() {
         "before" => return Some(Pseudo::Element(PseudoElement::Before)),
         "after" => return Some(Pseudo::Element(PseudoElement::After)),
+        "marker" if double => return Some(Pseudo::Element(PseudoElement::Marker)),
         // Other pseudo-elements generate nothing this engine draws.
         _ if double => return None,
         _ => {}
@@ -1811,8 +1815,14 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
                 .iter()
                 .find_map(|t| list_style(t))
                 .unwrap_or(ListStyle::Disc);
-            one(Decl::ListStyle(t))
+            let inside = tokens.contains(&"inside");
+            Some(vec![Decl::ListStyle(t), Decl::ListInside(inside)])
         }
+        "list-style-position" => one(Decl::ListInside(match value {
+            "inside" => true,
+            "outside" => false,
+            _ => return None,
+        })),
         "flex-direction" => one(Decl::FlexDirection(flex_direction(value)?)),
         "flex-wrap" => one(Decl::FlexWrap(flex_wrap(value)?)),
         "flex-flow" => {
@@ -2060,7 +2070,7 @@ fn longhands(name: &str) -> Vec<&'static str> {
             "background-position",
             "background-repeat",
         ],
-        "list-style" => vec!["list-style-type"],
+        "list-style" => vec!["list-style-type", "list-style-position"],
         "page-break-before" => vec!["break-before"],
         "page-break-after" => vec!["break-after"],
         "page-break-inside" => vec!["break-inside"],

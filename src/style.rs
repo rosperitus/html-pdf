@@ -100,6 +100,8 @@ pub struct Style {
     pub orphans: u32,
     pub widows: u32,
     pub list_style: ListStyle,
+    /// `list-style-position: inside`: the marker starts the first line.
+    pub list_inside: bool,
     pub vertical_align: VerticalAlign,
     pub border_collapse: bool,
     /// Horizontal and vertical, points.
@@ -206,6 +208,7 @@ impl Style {
             orphans: 2,
             widows: 2,
             list_style: ListStyle::Disc,
+            list_inside: false,
             vertical_align: VerticalAlign::Baseline,
             border_collapse: false,
             border_spacing: (0.0, 0.0),
@@ -277,6 +280,16 @@ pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
         let tag = match which {
             PseudoElement::Before => "::before",
             PseudoElement::After => "::after",
+            PseudoElement::Marker => "::marker",
+        };
+        // A marker stays out of the flow; layout draws it from this node.
+        let style = if which == PseudoElement::Marker {
+            Style {
+                display: Display::None,
+                ..style
+            }
+        } else {
+            style
         };
         let el = push_node(dom, &mut styled.styles, el_data(tag), id, &style);
         for (text, leader) in parts {
@@ -468,10 +481,15 @@ fn pseudo_texts(
     pseudos: Vec<(usize, PseudoElement, Style)>,
     targets: &Targets,
 ) -> Vec<(usize, PseudoElement, Style, Vec<(String, Option<String>)>)> {
-    let mut by_node: HashMap<usize, [Option<Style>; 2]> = HashMap::new();
+    let mut by_node: HashMap<usize, [Option<Style>; 3]> = HashMap::new();
     for (id, which, style) in pseudos {
         let slot = by_node.entry(id).or_default();
-        slot[usize::from(which == PseudoElement::After)] = Some(style);
+        let i = match which {
+            PseudoElement::Before => 0,
+            PseudoElement::After => 1,
+            PseudoElement::Marker => 2,
+        };
+        slot[i] = Some(style);
     }
     let mut out = Vec::new();
     let mut counters = Counters::default();
@@ -502,6 +520,15 @@ fn pseudo_texts(
             }
             stack.push((id, child + 1, scope));
             let mut own = Vec::new();
+            // The marker comes first, then ::before (CSS Lists 3 §3.1).
+            if let Some(Some(marker)) = by_node.get_mut(&c).map(|p| p[2].take()) {
+                counters.apply(&marker, &mut own);
+                let text = match marker.content.clone() {
+                    Some(content) => counters.text(&content, |n| attr(c, n), targets),
+                    None => Vec::new(),
+                };
+                out.push((c, PseudoElement::Marker, marker, text));
+            }
             if let Some(Some(before)) = by_node.get_mut(&c).map(|p| p[0].take()) {
                 counters.apply(&before, &mut own);
                 if let Some(content) = before.content.clone() {
@@ -650,7 +677,11 @@ pub fn cascade(dom: &Dom, load: Resolve) -> Styled {
                 let rules = (&sheet, candidates.as_slice(), ua_rules);
                 let s = compute(&tree, id, el, parent, rules, root_font_size);
                 if !pseudo_rules.is_empty() {
-                    for which in [PseudoElement::Before, PseudoElement::After] {
+                    for which in [
+                        PseudoElement::Before,
+                        PseudoElement::After,
+                        PseudoElement::Marker,
+                    ] {
                         let rules = (&sheet, pseudo_rules.as_slice());
                         if let Some(p) = compute_pseudo(&tree, id, &s, rules, which, root_font_size)
                         {
@@ -822,7 +853,12 @@ fn compute_pseudo(
     matched.sort_by_key(|(key, _)| *key);
     let decls: Vec<&Decl> = matched.into_iter().map(|(_, d)| d).collect();
     let s = computed(parent, &decls, rem);
-    (s.content.is_some() && s.display != Display::None).then_some(s)
+    let shown = if which == PseudoElement::Marker {
+        parent.display == Display::ListItem
+    } else {
+        s.content.is_some() && s.display != Display::None
+    };
+    shown.then_some(s)
 }
 
 fn presentational_hints(dom: &Dom, id: usize, el: &Element) -> String {
@@ -1229,6 +1265,7 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::Orphans(n) => s.orphans = *n,
         Decl::Widows(n) => s.widows = *n,
         Decl::ListStyle(l) => s.list_style = *l,
+        Decl::ListInside(i) => s.list_inside = *i,
         Decl::BorderBox(b) => s.border_box = *b,
         Decl::VerticalAlign(v) => {
             s.vertical_align = match *v {
@@ -1333,6 +1370,7 @@ fn inherit_one(s: &mut Style, p: &Style, name: &str) {
         "orphans" => s.orphans = p.orphans,
         "widows" => s.widows = p.widows,
         "list-style-type" => s.list_style = p.list_style,
+        "list-style-position" => s.list_inside = p.list_inside,
         "box-sizing" => s.border_box = p.border_box,
         "vertical-align" => s.vertical_align = p.vertical_align,
         "border-collapse" => s.border_collapse = p.border_collapse,

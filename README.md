@@ -183,8 +183,9 @@ elements are ignored.
 
 **Generated content.** `::before` and `::after` (also with one colon) with `content` made of
 strings, `attr(name)` and counters; they take any other property, so `content: ""; display:
-block; clear: both` clears floats. Other pseudo-elements (`::first-line`, `::marker`) drop
-their rules.
+block; clear: both` clears floats. `::marker` styles a list item's marker (color, font) and
+replaces its text with `content`, counters included. Other pseudo-elements (`::first-line`)
+drop their rules.
 
 **Tables of contents.** `target-counter(attr(href), page)` shows the page of the element a
 `#id` link points to, and `leader('.')` (or `dotted`, `solid`, `space`) fills the rest of the
@@ -240,7 +241,7 @@ fades on its own, so overlapping parts show through each other), `width`,
 tables shrink around long URLs), `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
 alphabet of the word), `text-decoration` (underline,
-line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`,
+line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`, `list-style-position` (`inside` puts the marker on the first line),
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
 **Backgrounds.** `background-image` takes `url()` (JPEG or PNG through `resources`) or

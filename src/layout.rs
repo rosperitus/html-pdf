@@ -259,6 +259,7 @@ pub fn layout_from(
         images: Vec::new(),
         image_ids: HashMap::new(),
         ordinal: 0,
+        inside_marker: None,
         page_h: page_height,
         first_top,
         width,
@@ -468,6 +469,9 @@ struct Ctx<'a> {
     image_ids: HashMap<String, Option<usize>>,
     /// Number of the list item being laid out.
     ordinal: i64,
+    /// An `inside` list marker waiting for the item's first line: the node
+    /// styling it and its text.
+    inside_marker: Option<(usize, String)>,
     page_h: f32,
     /// Where content starts on the first page.
     first_top: f32,
@@ -1217,11 +1221,17 @@ impl<'a> Ctx<'a> {
             self.css_grid(id, content_x, width, flow);
         } else {
             let lines = flow.line_tops.len();
+            let inside = s.display == Display::ListItem && s.list_inside;
+            if inside {
+                self.inside_marker = self.marker_text(id, s, ordinal);
+            }
             self.children(id, content_x, width, flow);
+            self.inside_marker = None;
             if s.display == Display::ListItem
+                && !inside
                 && let Some(&(_, baseline)) = flow.line_tops.get(lines)
             {
-                self.marker(s, ordinal, content_x, baseline);
+                self.marker(id, s, ordinal, content_x, baseline);
             }
         }
 
@@ -1430,11 +1440,29 @@ impl<'a> Ctx<'a> {
     }
 
     /// List marker, ending where the item's content starts (outside position).
-    fn marker(&mut self, s: &Style, ordinal: i64, content_x: f32, baseline: f32) {
-        let font = self.font_for(s);
-        let Some(f) = self.fonts.get(font) else {
-            return;
-        };
+    /// The marker of list item `li`: the node whose style draws it (its
+    /// `::marker`, else the item) and its text, from `content` or the list style.
+    fn marker_text(&self, li: usize, s: &Style, ordinal: i64) -> Option<(usize, String)> {
+        let dom = self.dom;
+        let marker = dom.nodes.get(li).and_then(|n| {
+            n.children
+                .iter()
+                .copied()
+                .find(|&c| dom.element(c).is_some_and(|e| e.tag == "::marker"))
+        });
+        if let Some(m) = marker {
+            let mut text = String::new();
+            for &c in dom.nodes.get(m).map_or(&[][..], |n| &n.children) {
+                if let Some(NodeData::Text(t)) = dom.nodes.get(c).map(|n| &n.data) {
+                    text.push_str(t);
+                }
+            }
+            if !text.is_empty() {
+                return Some((m, text));
+            }
+        }
+        let node = marker.unwrap_or(li);
+        let f = self.fonts.get(self.font_for(self.style(node)))?;
         let bullet = |options: &[char]| {
             let c = options
                 .iter()
@@ -1444,12 +1472,22 @@ impl<'a> Ctx<'a> {
             format!("{c} ")
         };
         let text = match s.list_style {
-            ListStyle::None => return,
+            ListStyle::None => return None,
             ListStyle::Disc => bullet(&['•', '·']),
             ListStyle::Circle => bullet(&['◦', '○', '•']),
             ListStyle::Square => bullet(&['▪', '■', '•']),
             numeric => format!("{}. ", counter_text(ordinal, numeric)),
         };
+        Some((node, text))
+    }
+
+    /// Draws the `outside` marker of `li`, ending where its content starts.
+    fn marker(&mut self, li: usize, s: &Style, ordinal: i64, content_x: f32, baseline: f32) {
+        let Some((node, text)) = self.marker_text(li, s, ordinal) else {
+            return;
+        };
+        let s = self.style(node);
+        let font = self.font_for(s);
         let width = self.measure(font, &text, s);
         self.items.push(Item::Text {
             x: content_x - width,
@@ -1652,6 +1690,20 @@ impl<'a> Ctx<'a> {
         let mut prev_space = true;
         self.static_pos = (x, flow.y + flow.collapsed());
         let first_pending = self.pending.len();
+        if let Some((node, text)) = self.inside_marker.take() {
+            pieces.push(Piece {
+                node,
+                font: self.font_for(self.style(node)),
+                text,
+                bg: None,
+                brk: false,
+                image: None,
+                link: None,
+                edge: None,
+                rise: 0.0,
+                leader: false,
+            });
+        }
         for &id in run {
             self.collect(id, None, self.link, 0.0, w, &mut prev_space, &mut pieces);
         }
@@ -3885,6 +3937,30 @@ mod tests {
             markers,
             ["A. ", "ii. ", "3. ", "2. ", "1. ", "2. ", "7. ", "6. "]
         );
+        // ::marker colors and replaces the marker; inside puts it on the first line.
+        let styled = lay(
+            &format!(
+                "{BODY}<style>li::marker {{ color: red }} .c li::marker {{ content: '#' attr(id) }}</style>\
+                 <ol><li>a</ol><ul class=c><li id=x>b</ul><ul style='list-style: square inside'><li>c</ul>"
+            ),
+            200.0,
+        );
+        let runs: Vec<(f32, String, u8)> = styled
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Text { x, text, color, .. } => Some((*x, text.clone(), color.r)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(runs[1].1, "1. ");
+        assert_eq!(runs[1].2, 255);
+        assert_eq!(runs[0].2, 0);
+        assert_eq!(runs[3].1, "#x");
+        // Inside: the marker is the line's first run, at the content's left edge; the text follows it.
+        let (marker, text) = (&runs[4], &runs[5]);
+        assert!(marker.1.starts_with('•') && marker.2 == 255, "{runs:?}");
+        assert!(marker.0 < text.0 && text.1 == "c", "{runs:?}");
         let nested = lay(
             &format!("{BODY}<ol><li>a<ul><li>b<ul><li>c</ul></ul></ol>"),
             200.0,
