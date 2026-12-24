@@ -26,6 +26,10 @@ pub struct Document<'f> {
     patterns: Vec<(usize, [f32; 6])>,
     /// Gradient shading dictionaries, `/Sh<n>`.
     shadings: Vec<String>,
+    /// Document information: `/Title`, `/Author` and the like.
+    pub info: Vec<(&'static str, String)>,
+    /// Natural language of the text, as in `<html lang>`.
+    pub lang: Option<String>,
     kerns: KernCache,
 }
 
@@ -108,6 +112,8 @@ impl<'f> Document<'f> {
             alphas: BTreeSet::new(),
             patterns: Vec::new(),
             shadings: Vec::new(),
+            info: Vec::new(),
+            lang: None,
             kerns: KernCache::new(),
         }
     }
@@ -457,16 +463,21 @@ impl<'f> Document<'f> {
             })
         };
 
-        if self.outline.is_empty() {
-            w.obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
-        } else {
-            w.obj(
-                1,
-                &format!(
-                    "<< /Type /Catalog /Pages 2 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>"
-                ),
+        let mut catalog = String::from("<< /Type /Catalog /Pages 2 0 R");
+        if !self.outline.is_empty() {
+            let _ = write!(
+                catalog,
+                " /Outlines {outline_root} 0 R /PageMode /UseOutlines"
             );
         }
+        if let Some(lang) = &self.lang {
+            let _ = write!(catalog, " /Lang {}", text_string(lang));
+        }
+        if self.info.iter().any(|(k, _)| *k == "Title") {
+            catalog.push_str(" /ViewerPreferences << /DisplayDocTitle true >>");
+        }
+        catalog.push_str(" >>");
+        w.obj(1, &catalog);
 
         let kids: String = (0..self.pages.len())
             .map(|i| format!("{} 0 R ", page_id(i)))
@@ -603,7 +614,17 @@ impl<'f> Document<'f> {
             );
         }
 
-        w.finish()
+        let info = (!self.info.is_empty()).then(|| {
+            let id = pattern_base + self.patterns.len();
+            let mut dict = String::from("<<");
+            for (k, v) in &self.info {
+                let _ = write!(dict, " /{k} {}", text_string(v));
+            }
+            dict.push_str(" /Producer (html_pdf) >>");
+            w.obj(id, &dict);
+            id
+        });
+        w.finish(info)
     }
 }
 
@@ -994,8 +1015,9 @@ impl Writer {
         self.out.extend_from_slice(b"\nendstream\nendobj\n");
     }
 
-    fn finish(mut self) -> Vec<u8> {
+    fn finish(mut self, info: Option<usize>) -> Vec<u8> {
         let xref = self.out.len();
+        let info = info.map(|i| format!(" /Info {i} 0 R")).unwrap_or_default();
         let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1);
         for off in &self.offsets {
             // Offset 0 is the header, so it marks an unused object number.
@@ -1007,7 +1029,7 @@ impl Writer {
         }
         let _ = write!(
             table,
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R{info} >>\nstartxref\n{xref}\n%%EOF\n",
             self.offsets.len() + 1
         );
         self.out.extend_from_slice(table.as_bytes());

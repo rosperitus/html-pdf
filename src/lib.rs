@@ -322,6 +322,54 @@ struct Paged {
     styled: style::Styled,
     /// The `@page` rule of each named page in use, indexed by [`Page::rule`].
     rules: Vec<css::PageRule>,
+    /// PDF document information from `<title>` and `<meta>`, and `<html lang>`.
+    info: Vec<(&'static str, String)>,
+    lang: Option<String>,
+}
+
+/// `<title>` and `<meta name>` contents as PDF document information.
+fn doc_info(dom: &html::Dom) -> Vec<(&'static str, String)> {
+    let mut info: Vec<(&'static str, String)> = Vec::new();
+    let clean = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (id, node) in dom.nodes.iter().enumerate() {
+        let Some(el) = dom.element(id) else {
+            continue;
+        };
+        let entry = match el.tag.as_str() {
+            "title" => {
+                let text: String = node
+                    .children
+                    .iter()
+                    .filter_map(|&c| match &dom.nodes.get(c)?.data {
+                        html::NodeData::Text(t) => Some(t.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                Some(("Title", text))
+            }
+            "meta" => {
+                let key = match el.attr("name").map(str::to_ascii_lowercase).as_deref() {
+                    Some("author") => Some("Author"),
+                    Some("description") => Some("Subject"),
+                    Some("keywords") => Some("Keywords"),
+                    Some("generator") => Some("Creator"),
+                    _ => None,
+                };
+                key.zip(el.attr("content").map(str::to_owned))
+            }
+            _ => None,
+        };
+        // The first of each wins, as browsers take the first <title>.
+        if let Some((key, value)) = entry
+            && !info.iter().any(|(k, _)| *k == key)
+        {
+            let value = clean(&value);
+            if !value.is_empty() {
+                info.push((key, value));
+            }
+        }
+    }
+    info
 }
 
 struct Page {
@@ -451,11 +499,19 @@ fn paginate_with(html: &str, opts: &Options, targets: &style::Targets) -> Result
         });
         rules.push(rule);
     }
+    let lang = dom
+        .element(html::HTML)
+        .and_then(|e| e.attr("lang"))
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(str::to_owned);
     Ok(Paged {
         pages,
         images,
         styled,
         rules,
+        info: doc_info(&dom),
+        lang,
     })
 }
 
@@ -780,6 +836,8 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
         images,
         styled,
         rules,
+        info,
+        lang,
     } = paginate(html, opts)?;
     // `#id` targets; the first element with an id wins, as in a browser.
     let mut anchors: std::collections::HashMap<&str, (usize, f32)> = Default::default();
@@ -792,6 +850,8 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
     }
 
     let mut doc = pdf::Document::new(&opts.fonts);
+    doc.info = info;
+    doc.lang = lang;
     for img in images {
         doc.add_image(img);
     }
@@ -1241,6 +1301,32 @@ mod tests {
             margin_text(&sheet.page.boxes[0].content, 3, 4, &strings[1]),
             "Ch. One t|b"
         );
+    }
+
+    #[test]
+    fn document_info() {
+        let dom = html::parse(
+            "<html lang=ru><title> Отчёт\n за год </title><title>second</title>\
+             <meta name=Author content='Иван'><meta name=description content=''><meta name=keywords content='a, b'>",
+        );
+        assert_eq!(
+            doc_info(&dom),
+            [
+                ("Title", "Отчёт за год".to_owned()),
+                ("Author", "Иван".to_owned()),
+                ("Keywords", "a, b".to_owned())
+            ]
+        );
+        let noto = include_bytes!("../tests/fixtures/NotoSans-Regular.ttf");
+        let opts = Options::new(vec![Font::new(noto).unwrap()]);
+        let pdf = render("<html lang=ru><title>T</title><p>x", &opts).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/Lang <FEFF00720075>"), "{text}");
+        assert!(text.contains("/DisplayDocTitle true"));
+        assert!(text.contains("/Title <FEFF0054> /Producer (html_pdf) >>"));
+        assert!(text.contains(" 0 R /Info "));
+        let bare = render("<p>x", &opts).unwrap();
+        assert!(!String::from_utf8_lossy(&bare).contains("/Info"));
     }
 
     #[test]
