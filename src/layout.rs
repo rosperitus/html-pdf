@@ -830,11 +830,16 @@ impl<'a> Ctx<'a> {
             let glyphs = f.measure_by(text, s.font_size, |a, ga, b, gb| {
                 self.kern(font, a, ga, b, gb)
             });
+            let words = if s.word_spacing == 0.0 {
+                0.0
+            } else {
+                s.word_spacing * text.matches(' ').count() as f32
+            };
             if s.letter_spacing == 0.0 {
-                return glyphs;
+                return glyphs + words;
             }
             let chars = text.chars().filter(|&c| c != hyphen::SHY).count();
-            glyphs + s.letter_spacing * chars as f32
+            glyphs + words + s.letter_spacing * chars as f32
         })
     }
 
@@ -1390,7 +1395,7 @@ impl<'a> Ctx<'a> {
             font,
             size: s.font_size,
             color: s.color,
-            word_spacing: 0.0,
+            word_spacing: s.word_spacing,
             letter_spacing: s.letter_spacing,
             text,
         });
@@ -1896,7 +1901,7 @@ impl<'a> Ctx<'a> {
             font: p.font,
             size,
             color: s.color,
-            word_spacing,
+            word_spacing: word_spacing + s.word_spacing,
             letter_spacing: s.letter_spacing,
             text: text.to_owned(),
         });
@@ -2116,6 +2121,30 @@ impl<'a> Ctx<'a> {
                         atom = tail;
                     }
                     let width: f32 = cur.iter().map(|a| a.width).sum();
+                    // `word-break: break-all` fills the line with as much of the word as fits.
+                    let break_all = pieces
+                        .get(atom.piece)
+                        .is_some_and(|p| self.style(p.node).word_break == Some(true));
+                    if break_all
+                        && atom.kind == Kind::Word
+                        && wraps(&atom)
+                        && !cur.is_empty()
+                        && width + atom.width > avail(&lines)
+                    {
+                        let left = avail(&lines) - width;
+                        let parts =
+                            self.split_word(pieces, atom, left, room(lines.len() + 1) + EPS);
+                        if parts.len() > 1 && parts.first().is_some_and(|p| p.width <= left) {
+                            let last = parts.len() - 1;
+                            for (k, part) in parts.into_iter().enumerate() {
+                                cur.push(part);
+                                if k < last {
+                                    finish(&mut lines, std::mem::take(&mut cur), false);
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     // Lines break after spaces and around images.
                     let can_break = |before: &Atom, after: &Atom| {
                         before.kind == Kind::Space
@@ -3331,6 +3360,42 @@ mod tests {
         let t = texts(&l);
         assert!(t.len() > 1);
         assert_eq!(t.iter().map(|t| t.2).collect::<String>(), "x".repeat(200));
+        // break-all fills the first line instead of moving the word down.
+        let l = lay(
+            &format!(
+                "{BODY}<p style='word-break: break-all'>a {}</p>",
+                "x".repeat(40)
+            ),
+            100.0,
+        );
+        let t = texts(&l);
+        assert!(t[0].2.starts_with("a x"), "{t:?}");
+        assert_eq!(
+            t.iter().map(|t| t.2).collect::<String>(),
+            format!("a {}", "x".repeat(40))
+        );
+        // A long URL in a table cell no longer widens the table past the page.
+        let url = "https://example.com/".repeat(10);
+        let l = lay(
+            &format!("{BODY}<table><tr><td>Link</td><td>{url}</td></tr></table>"),
+            150.0,
+        );
+        assert!(texts(&l).iter().all(|t| t.0 < 150.0), "{:?}", texts(&l));
+        assert!(texts(&l).iter().any(|t| t.2 == "Link"));
+        // word-spacing widens spaces in measuring and drawing alike.
+        let spaced = lay(
+            &format!("{BODY}<p style='word-spacing: 10pt; text-align: right'>a b c</p>"),
+            200.0,
+        );
+        let Some(Item::Text {
+            word_spacing, x, ..
+        }) = spaced.items.iter().find(|i| matches!(i, Item::Text { .. }))
+        else {
+            panic!()
+        };
+        assert_eq!(*word_spacing, 10.0);
+        let fonts = [Font::new(NOTO).unwrap()];
+        assert!((x + fonts[0].measure("a b c", 10.0) + 20.0 - 200.0).abs() < 0.01);
     }
 
     #[test]

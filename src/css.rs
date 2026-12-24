@@ -435,6 +435,10 @@ pub enum Decl {
     TextTransform(TextTransform),
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
+    WordSpacing(Length),
+    /// `overflow-wrap: anywhere` and the like: words may break anywhere
+    /// when they do not fit; with `break-all` (true) inside lines too.
+    WordBreak(Option<bool>),
     Decoration(Decoration),
     WhiteSpace(WhiteSpace),
     Hyphens(Hyphens),
@@ -1595,6 +1599,25 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
             "uppercase" => TextTransform::Uppercase,
             "lowercase" => TextTransform::Lowercase,
             "capitalize" => TextTransform::Capitalize,
+            _ => return None,
+        })),
+        "word-spacing" => one(Decl::WordSpacing(match value {
+            "normal" => Length::Pt(0.0),
+            v => match length(v)? {
+                Length::Auto | Length::Percent(_) => return None,
+                l => l,
+            },
+        })),
+        // ponytail: break-word counts as anywhere for min-content too, so tables shrink around long URLs
+        "overflow-wrap" | "word-wrap" => one(Decl::WordBreak(match value {
+            "normal" => None,
+            "anywhere" | "break-word" => Some(false),
+            _ => return None,
+        })),
+        "word-break" => one(Decl::WordBreak(match value {
+            "normal" | "keep-all" => None,
+            "break-word" => Some(false),
+            "break-all" => Some(true),
             _ => return None,
         })),
         "letter-spacing" => one(Decl::LetterSpacing(match value {

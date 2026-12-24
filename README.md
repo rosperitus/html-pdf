@@ -235,7 +235,9 @@ it shows through transparent backgrounds), `outline` and `outline-offset` (paint
 content, not over it), `opacity` (on blocks and images; each part of a box
 fades on its own, so overlapping parts show through each other), `width`,
 `height`, `min-width`/`max-width`, `min-height`/`max-height` (not on images), `box-sizing`, `color`, `background-color`, `font` and `font-family/size/weight/style`,
-`line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `hyphens` (`manual` breaks at
+`line-height`, `text-align` including `justify`, `text-indent`, `text-transform`, `letter-spacing`, `word-spacing`,
+`overflow-wrap: anywhere | break-word` and `word-break: break-all` (words split anywhere, and
+tables shrink around long URLs), `hyphens` (`manual` breaks at
 `&shy;`, `auto` also hyphenates Russian and English words; the language comes from the
 alphabet of the word), `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`,
@@ -324,7 +326,8 @@ together with the block after it. Table rows never split, and rows from `thead` 
 top of each page.
 
 **Tables.** Column widths follow the content, as in browsers' automatic table layout; cell
-widths in points or percent are respected. `colspan`, `rowspan` and `caption` work.
+widths in points or percent are respected. A table too wide for the page even at its narrowest
+does not run off it: its widest columns shrink and the long words in them split. `colspan`, `rowspan` and `caption` work.
 
 **Images.** JPEG goes into the PDF unchanged. PNG without transparency is copied without
 decoding; PNG with an alpha channel is decoded to split out a soft mask. Images are sized by
