@@ -662,6 +662,42 @@ fn paginate_run(
                     }
                 }
             }
+            Item::Background {
+                x,
+                y,
+                w,
+                h,
+                radii,
+                fill,
+                alpha,
+            } if alpha > 0 && h > 0.0 && w > 0.0 => {
+                // Each page gets its part, square where a page edge cuts it.
+                for p in page(y)..=page(y + h - 0.01) {
+                    let top = p as f32 * page_h;
+                    let (y0, y1) = (y.max(top), (y + h).min(top + page_h));
+                    if y1 - y0 < 0.01 {
+                        continue;
+                    }
+                    let (first, last) = (y0 <= y + 0.01, y1 >= y + h - 0.01);
+                    let [tl, tr, br, bl] = radii;
+                    let keep = |r: f32, on: bool| if on { r } else { 0.0 };
+                    let piece = Item::Background {
+                        x,
+                        y: y0,
+                        w,
+                        h: y1 - y0,
+                        radii: [
+                            keep(tl, first),
+                            keep(tr, first),
+                            keep(br, last),
+                            keep(bl, last),
+                        ],
+                        fill: fill.clone(),
+                        alpha,
+                    };
+                    pager.put(p, piece)?;
+                }
+            }
             Item::Text { y, color, .. } if color.a > 0 => pager.put(page(y), item)?,
             Item::Image { y, .. }
             | Item::Link { y, .. }
@@ -854,6 +890,15 @@ pub fn render(html: &str, opts: &Options) -> Result<Vec<u8>> {
                     alpha,
                 } => doc.image(*x, *y, *w, *h, *image, *radii, *alpha),
                 Item::Clip { x, y, w, h, radii } => doc.clip(*x, *y, *w, *h, *radii),
+                Item::Background {
+                    x,
+                    y,
+                    w,
+                    h,
+                    radii,
+                    fill,
+                    alpha,
+                } => doc.background((*x, *y, *w, *h), *radii, fill, *alpha),
                 Item::Unclip => doc.unclip(),
                 Item::Link { x, y, w, h, href } => {
                     if let Some(target) = link_target(href, &anchors) {

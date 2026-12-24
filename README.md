@@ -243,6 +243,15 @@ alphabet of the word), `text-decoration` (underline,
 line-through), `white-space`, `vertical-align` (table cells; `sub`, `super` and lengths inline, so `<sub>` and `<sup>` work), `list-style-type`,
 `border-collapse`, `border-spacing`. Units: `px pt pc in cm mm Q em rem ex ch %`.
 
+**Backgrounds.** `background-image` takes `url()` (JPEG or PNG through `resources`) or
+`linear-gradient()` with an angle or `to` a side or corner and color stops with positions,
+so `linear-gradient(45deg, red 0 30%, yellow 30%)` makes hard stripes. `background-size`
+(`cover`, `contain`, lengths), `background-position` (keywords, lengths, percentages) and
+`background-repeat` place images; the `background` shorthand sets them all. Backgrounds are
+painted over the border box, clipped to its rounded corners, and continue across a page break.
+One layer is drawn: in `background: a, b` only the last. Gradient stops with different alpha
+draw opaque, and radial gradients are not supported.
+
 **Flexbox and grid.** Flex rows: `flex-direction: row | row-reverse`, `flex-wrap`, `flex`,
 `flex-grow/shrink/basis`, `flex-flow`, `justify-content`, `align-items`, `align-self`, `order`,
 `gap`, and `auto` margins that push items apart. Grids: `grid-template-columns` with lengths,

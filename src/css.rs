@@ -103,6 +103,33 @@ pub struct MarginBox {
     pub decls: Vec<(Decl, bool)>,
 }
 
+/// A `background-image`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BgImage {
+    Url(String),
+    /// `linear-gradient()`: its direction and color stops, positions where given.
+    Linear {
+        dir: GradientDir,
+        stops: Vec<(Color, Option<Length>)>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum GradientDir {
+    /// Degrees clockwise from up.
+    Angle(f32),
+    /// `to right top` and the like: -1 or 1 across and down.
+    Corner(f32, f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BgSize {
+    /// Width and height; `Auto` for the image's own (or its ratio).
+    Fixed(Length, Length),
+    Cover,
+    Contain,
+}
+
 /// `string-set` names with the `content` they take.
 pub type StringSets = Rc<[(String, Vec<Content>)]>;
 
@@ -436,6 +463,11 @@ pub enum Decl {
     /// Extra advance after each character; `Pt(0)` is `normal`.
     LetterSpacing(Length),
     WordSpacing(Length),
+    BgImage(Option<Rc<BgImage>>),
+    BgSize(BgSize),
+    BgPosition([Length; 2]),
+    /// Across, down.
+    BgRepeat([bool; 2]),
     /// `overflow-wrap: anywhere` and the like: words may break anywhere
     /// when they do not fit; with `break-all` (true) inside lines too.
     WordBreak(Option<bool>),
@@ -1282,7 +1314,21 @@ pub fn parse_decls(block: &str, out: &mut Vec<(Decl, bool)>) {
             out.push((Decl::Content(parsed), important));
             continue;
         }
-        let mut value = value.trim().to_ascii_lowercase();
+        let raw = value.trim();
+        let mut value = raw.to_ascii_lowercase();
+        // File names in url() keep their case; ASCII lowercasing keeps byte offsets.
+        let mut from = 0;
+        while let Some(at) = value
+            .get(from..)
+            .and_then(|v| v.find("url("))
+            .map(|i| i + from)
+        {
+            let end = value[at..].find(')').map_or(value.len(), |e| at + e);
+            if let Some(orig) = raw.get(at + 4..end) {
+                value.replace_range(at + 4..end, orig);
+            }
+            from = end;
+        }
         let mut important = false;
         if let Some(bang) = value.rfind('!')
             && value[bang + 1..].trim() == "important"
@@ -1563,15 +1609,60 @@ fn expand(name: &str, value: &str) -> Option<Vec<Decl>> {
         "color" if value == "currentcolor" => one(Decl::Inherit("color")),
         "color" => one(Decl::Color(color(value)?)),
         "background-color" => one(Decl::Background(color(value)?)),
+        "background-image" => one(Decl::BgImage(match value {
+            "none" => None,
+            v => Some(Rc::new(bg_image(v)?)),
+        })),
+        "background-size" => one(Decl::BgSize(bg_size(value)?)),
+        "background-position" => one(Decl::BgPosition(bg_position(&tokens)?)),
+        "background-repeat" => one(Decl::BgRepeat(bg_repeat(value)?)),
         "background" => {
-            // Only the color part is supported; the other components reset it.
-            let c = tokens.iter().find_map(|t| color(t));
-            one(Decl::Background(c.unwrap_or(Color {
-                r: 0,
-                g: 0,
-                b: 0,
-                a: 0,
-            })))
+            // ponytail: one layer; attachment, origin and clip are skipped
+            let layer = split_top(value, |c| c == ',').pop().unwrap_or_default();
+            let (before, size) = match find_top(layer, |c| c == '/') {
+                Some(i) => (&layer[..i], Some(layer[i + 1..].trim())),
+                None => (layer, None),
+            };
+            let (mut c, mut image, mut repeat, mut position) = (None, None, None, Vec::new());
+            for t in split_ws(before) {
+                if let Some(col) = color(t) {
+                    c = Some(col);
+                } else if let Some(r) = bg_repeat(t) {
+                    repeat = Some(r);
+                } else if let Some(img) = bg_image(t) {
+                    image = Some(Rc::new(img));
+                } else if t != "none" && t != "scroll" && t != "fixed" && !t.ends_with("-box") {
+                    position.push(t);
+                }
+            }
+            let position = if position.is_empty() {
+                [Length::Percent(0.0); 2]
+            } else {
+                bg_position(&position)?
+            };
+            let size = match size {
+                Some(s) => bg_size(
+                    split_ws(s)
+                        .into_iter()
+                        .take(2)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .as_str(),
+                )?,
+                None => BgSize::Fixed(Length::Auto, Length::Auto),
+            };
+            Some(vec![
+                Decl::Background(c.unwrap_or(Color {
+                    r: 0,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                })),
+                Decl::BgImage(image),
+                Decl::BgRepeat(repeat.unwrap_or([true; 2])),
+                Decl::BgPosition(position),
+                Decl::BgSize(size),
+            ])
         }
         "font-family" => one(Decl::FontFamily(families(value)?)),
         "font-size" => one(Decl::FontSize(font_size(value)?)),
@@ -1962,7 +2053,13 @@ fn longhands(name: &str) -> Vec<&'static str> {
             "line-height",
             "font-family",
         ],
-        "background" => vec!["background-color"],
+        "background" => vec![
+            "background-color",
+            "background-image",
+            "background-size",
+            "background-position",
+            "background-repeat",
+        ],
         "list-style" => vec!["list-style-type"],
         "page-break-before" => vec!["break-before"],
         "page-break-after" => vec!["break-after"],
@@ -2477,6 +2574,148 @@ fn calc(expr: &str) -> Option<Length> {
     })
 }
 
+/// `url(...)` or `linear-gradient(...)`.
+fn bg_image(v: &str) -> Option<BgImage> {
+    if let Some(inner) = v.strip_prefix("url(").and_then(|r| r.strip_suffix(')')) {
+        let inner = inner.trim();
+        let url = inner
+            .strip_prefix(['"', '\''])
+            .and_then(|r| r.strip_suffix(['"', '\'']))
+            .unwrap_or(inner);
+        return (!url.is_empty()).then(|| BgImage::Url(url.to_owned()));
+    }
+    // ponytail: radial, conic and repeating gradients are unsupported and drop the declaration
+    let args = v.strip_prefix("linear-gradient(")?.strip_suffix(')')?;
+    let mut parts = split_top(args, |c| c == ',')
+        .into_iter()
+        .map(str::trim)
+        .peekable();
+    let first = parts.peek().copied().unwrap_or_default();
+    let dir = if let Some(to) = first.strip_prefix("to ") {
+        let (mut x, mut y) = (0.0f32, 0.0f32);
+        for w in to.split_whitespace() {
+            match w {
+                "left" => x = -1.0,
+                "right" => x = 1.0,
+                "top" => y = -1.0,
+                "bottom" => y = 1.0,
+                _ => return None,
+            }
+        }
+        parts.next();
+        match (x, y) {
+            (0.0, 0.0) => return None,
+            (0.0, y) => GradientDir::Angle(if y < 0.0 { 0.0 } else { 180.0 }),
+            (x, 0.0) => GradientDir::Angle(if x < 0.0 { 270.0 } else { 90.0 }),
+            (x, y) => GradientDir::Corner(x, y),
+        }
+    } else if let Some(a) = angle(first) {
+        parts.next();
+        GradientDir::Angle(a)
+    } else {
+        GradientDir::Angle(180.0)
+    };
+    let mut stops = Vec::new();
+    for p in parts {
+        let tokens = split_ws(p);
+        let (c, rest) = tokens.split_first()?;
+        let c = color(c)?;
+        if rest.is_empty() {
+            stops.push((c, None));
+        }
+        // `red 10% 20%` is two stops of one color.
+        for pos in rest.iter().take(2) {
+            stops.push((c, Some(length(pos).filter(|l| *l != Length::Auto)?)));
+        }
+    }
+    (stops.len() >= 2).then_some(BgImage::Linear { dir, stops })
+}
+
+/// An angle in degrees; `0` alone counts.
+fn angle(v: &str) -> Option<f32> {
+    let (n, unit) = number(v)?;
+    match unit {
+        "deg" => Some(n),
+        "grad" => Some(n * 0.9),
+        "rad" => Some(n.to_degrees()),
+        "turn" => Some(n * 360.0),
+        "" if n == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
+fn bg_size(v: &str) -> Option<BgSize> {
+    let size = |t: &str| match t {
+        "auto" => Some(Length::Auto),
+        t => non_negative(t),
+    };
+    match split_ws(v).as_slice() {
+        ["cover"] => Some(BgSize::Cover),
+        ["contain"] => Some(BgSize::Contain),
+        [w] => Some(BgSize::Fixed(size(w)?, Length::Auto)),
+        [w, h] => Some(BgSize::Fixed(size(w)?, size(h)?)),
+        _ => None,
+    }
+}
+
+/// `left top`, `center`, `20% 1em` and the like as offsets across and down.
+/// ponytail: no edge offsets like `right 10px bottom 5px`
+fn bg_position(tokens: &[&str]) -> Option<[Length; 2]> {
+    let key = |t: &str| match t {
+        "left" => Some((Length::Percent(0.0), 1)),
+        "top" => Some((Length::Percent(0.0), 2)),
+        "right" => Some((Length::Percent(100.0), 1)),
+        "bottom" => Some((Length::Percent(100.0), 2)),
+        "center" => Some((Length::Percent(50.0), 0)),
+        _ => None,
+    };
+    let one = |t: &str| -> Option<(Length, u8)> {
+        let (l, axis) = match key(t) {
+            Some(k) => k,
+            None => (length(t).filter(|l| *l != Length::Auto)?, 0),
+        };
+        // 1 across, 2 down, 0 either.
+        Some((l, axis))
+    };
+    match tokens {
+        [a] => {
+            let (l, axis) = one(a)?;
+            Some(if axis == 2 {
+                [Length::Percent(50.0), l]
+            } else {
+                [l, Length::Percent(50.0)]
+            })
+        }
+        [a, b] => {
+            let ((la, xa), (lb, xb)) = (one(a)?, one(b)?);
+            if xa == 2 || xb == 1 {
+                (xa != 1 && xb != 2).then_some([lb, la])
+            } else {
+                Some([la, lb])
+            }
+        }
+        _ => None,
+    }
+}
+
+fn bg_repeat(v: &str) -> Option<[bool; 2]> {
+    match split_ws(v).as_slice() {
+        ["repeat"] => Some([true, true]),
+        ["no-repeat"] => Some([false, false]),
+        ["repeat-x"] => Some([true, false]),
+        ["repeat-y"] => Some([false, true]),
+        [a, b] => {
+            let r = |t: &str| match t {
+                "repeat" | "space" | "round" => Some(true),
+                "no-repeat" => Some(false),
+                _ => None,
+            };
+            Some([r(a)?, r(b)?])
+        }
+        _ => None,
+    }
+}
+
 fn split_ws(v: &str) -> Vec<&str> {
     split_top(v, char::is_whitespace)
         .into_iter()
@@ -2745,6 +2984,66 @@ mod tests {
         }
         let deep = format!("calc({}1pt{})", "(".repeat(100), ")".repeat(100));
         assert_eq!(length(&deep), None);
+    }
+
+    #[test]
+    fn backgrounds() {
+        let d = decls("background: #fff URL('Img/A.png') no-repeat right top / 50% auto");
+        assert_eq!(
+            d,
+            [
+                Decl::Background(Color {
+                    r: 255,
+                    g: 255,
+                    b: 255,
+                    a: 255
+                }),
+                Decl::BgImage(Some(Rc::new(BgImage::Url("Img/A.png".into())))),
+                Decl::BgRepeat([false, false]),
+                Decl::BgPosition([Length::Percent(100.0), Length::Percent(0.0)]),
+                Decl::BgSize(BgSize::Fixed(Length::Percent(50.0), Length::Auto)),
+            ]
+        );
+        assert_eq!(
+            decls("background-position: bottom; background-size: cover"),
+            [
+                Decl::BgPosition([Length::Percent(50.0), Length::Percent(100.0)]),
+                Decl::BgSize(BgSize::Cover)
+            ]
+        );
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        let Some(BgImage::Linear { dir, stops }) =
+            bg_image("linear-gradient(to left top, red 10% 20%, rgb(0, 0, 255))")
+        else {
+            panic!()
+        };
+        assert_eq!(dir, GradientDir::Corner(-1.0, -1.0));
+        assert_eq!(stops.len(), 3);
+        assert_eq!(stops[1], (red, Some(Length::Percent(20.0))));
+        assert_eq!(
+            bg_image("linear-gradient(.25turn, red, blue)").map(|b| match b {
+                BgImage::Linear { dir, .. } => dir,
+                BgImage::Url(_) => GradientDir::Angle(-1.0),
+            }),
+            Some(GradientDir::Angle(90.0))
+        );
+        for bad in [
+            "linear-gradient(red)",
+            "linear-gradient(to nowhere, red, blue)",
+            "radial-gradient(red, blue)",
+            "url()",
+        ] {
+            assert_eq!(bg_image(bad), None, "{bad}");
+        }
+        assert_eq!(
+            decls("background-position: left left; background-repeat: sideways"),
+            []
+        );
     }
 
     fn decls(block: &str) -> Vec<Decl> {

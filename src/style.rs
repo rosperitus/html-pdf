@@ -60,6 +60,12 @@ pub struct Style {
     pub border_box: bool,
     pub color: Color,
     pub background: Option<Color>,
+    pub background_image: Option<Rc<css::BgImage>>,
+    /// Lengths in points or percentages.
+    pub background_size: css::BgSize,
+    pub background_position: [Size; 2],
+    /// Across, down.
+    pub background_repeat: [bool; 2],
     pub font_family: Rc<[String]>,
     /// Points.
     pub font_size: f32,
@@ -171,6 +177,10 @@ impl Style {
             border_box: false,
             color: Color::BLACK,
             background: None,
+            background_image: None,
+            background_size: css::BgSize::Fixed(Length::Auto, Length::Auto),
+            background_position: [Size::Percent(0.0); 2],
+            background_repeat: [true; 2],
             font_family: Rc::from(["serif".to_string()]),
             font_size: INITIAL_FONT_SIZE,
             font_weight: 400,
@@ -230,6 +240,10 @@ impl Style {
             max_height: Size::Auto,
             border_box: false,
             background: None,
+            background_image: None,
+            background_size: css::BgSize::Fixed(Length::Auto, Length::Auto),
+            background_position: [Size::Percent(0.0); 2],
+            background_repeat: [true; 2],
             break_before: Break::Auto,
             break_after: Break::Auto,
             break_inside: Break::Auto,
@@ -1160,6 +1174,22 @@ fn apply(s: &mut Style, parent: &Style, decl: &Decl, rem: f32) {
         Decl::MaxHeight(l) => s.max_height = size(*l),
         Decl::Color(c) => s.color = *c,
         Decl::Background(c) => s.background = (c.a > 0).then_some(*c),
+        Decl::BgImage(i) => s.background_image = i.clone(),
+        Decl::BgSize(size) => {
+            let pt = |l: Length| match resolve(l, em, rem) {
+                Size::Pt(v) => Length::Pt(v),
+                Size::Percent(p) => Length::Percent(p),
+                Size::Auto => Length::Auto,
+            };
+            s.background_size = match *size {
+                css::BgSize::Fixed(w, h) => css::BgSize::Fixed(pt(w), pt(h)),
+                other => other,
+            };
+        }
+        Decl::BgPosition([x, y]) => {
+            s.background_position = [resolve(*x, em, rem), resolve(*y, em, rem)];
+        }
+        Decl::BgRepeat(r) => s.background_repeat = *r,
         Decl::FontFamily(f) => s.font_family = f.clone(),
         Decl::FontSize(_) => {}
         Decl::FontWeight(w) => {

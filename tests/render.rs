@@ -109,6 +109,10 @@ fn survives_hostile_input() {
          <a href='#'>x</a><b id=q>y</b><i>z</i><table><tr><td><a href='#q'>c</a></td></tr></table>",
         "<style>@page { @top-left { content: string() string(x, last) string(, ) } } h1 { string-set: x content(before) attr(), , none, y \"a } \
          p { string-set: x content(), x 'b' } span { string-set: z content() }</style><h1 title=t>a</h1><p>b<span>c</span></p>",
+        "<div style='height: 1e6pt; background: url(x.png) 0 0 / 0.0001pt 1e30pt, red'>a</div>\
+         <div style='background: linear-gradient(1e30deg, red -1e30%, blue 1e30%, lime, red 0) url(\\'q\\'); border-radius: 50%; padding: 1e9pt'>b</div>\
+         <span style='background-image: linear-gradient(to left, transparent, red); background-size: 0 0; padding: 1pt'>c</span>\
+         <div style='background: URL(  ) no-repeat; background-position: 1e30pt -1e30pt; background-size: contain'>d</div>",
         "<p style='outline: 1e38pt solid; outline-offset: -1e38pt; border-radius: 9pt'>a <span style='outline: thick dotted red; outline-offset: -3em'>b</span></p>",
         "<style>@page { size: 100pt 100pt; margin: 0 } @page :first { margin: 1e30pt 0 -1e30pt }</style>\
          <p style='break-before: page'>a</p><div style='position: absolute; bottom: 0'>b</div><div style='position: fixed'>c</div>",

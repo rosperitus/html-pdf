@@ -6,6 +6,7 @@ mod flex;
 mod table;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::css::{
     BorderStyle, Break, Color, Display, Hyphens, Length, LineHeight, ListStyle, Position, Side,
@@ -101,6 +102,16 @@ pub enum Item {
         level: u8,
         text: String,
     },
+    /// A `background-image` painted inside a rounded rectangle.
+    Background {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radii: [f32; 4],
+        fill: Fill,
+        alpha: u8,
+    },
     /// Items up to the matching [`Item::Unclip`] show only inside this
     /// rounded rectangle: the padding box of an `overflow: hidden` block.
     Clip {
@@ -111,6 +122,39 @@ pub enum Item {
         radii: [f32; 4],
     },
     Unclip,
+}
+
+/// What a [`Item::Background`] is painted with; coordinates are absolute.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fill {
+    /// Image tiles of this rectangle, repeated across and down where set.
+    Image {
+        image: usize,
+        tile: [f32; 4],
+        repeat: [bool; 2],
+    },
+    /// A gradient from the line's start to its end; stop positions from 0 to 1.
+    Linear {
+        line: [f32; 4],
+        stops: Rc<[(f32, Color)]>,
+    },
+}
+
+impl Fill {
+    fn shift(&mut self, dx: f32, dy: f32) {
+        match self {
+            Fill::Image { tile, .. } => {
+                tile[0] += dx;
+                tile[1] += dy;
+            }
+            Fill::Linear { line, .. } => {
+                line[0] += dx;
+                line[1] += dy;
+                line[2] += dx;
+                line[3] += dy;
+            }
+        }
+    }
 }
 
 impl Item {
@@ -131,6 +175,11 @@ impl Item {
                 *x += dx;
                 *y += dy;
             }
+            Item::Background { x, y, fill, .. } => {
+                *x += dx;
+                *y += dy;
+                fill.shift(dx, dy);
+            }
             Item::Anchor { y, .. } | Item::Heading { y, .. } | Item::Mark { y, .. } => *y += dy,
             Item::Unclip => {}
         }
@@ -146,7 +195,7 @@ impl Item {
             | Item::Round { color, .. }
             | Item::Text { color, .. }
             | Item::Dashed { color, .. } => scale(&mut color.a),
-            Item::Image { alpha, .. } => scale(alpha),
+            Item::Image { alpha, .. } | Item::Background { alpha, .. } => scale(alpha),
             Item::Link { .. }
             | Item::Anchor { .. }
             | Item::Heading { .. }
@@ -1129,7 +1178,7 @@ impl<'a> Ctx<'a> {
         // Reserve slots so backgrounds and borders paint under the content.
         let deco = self.items.len();
         // Geometry does not change how many items the decoration takes.
-        let reserved = decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
+        let reserved = decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2], None).len();
         for _ in 0..reserved {
             self.items.push(Item::Rect {
                 x: 0.0,
@@ -1236,7 +1285,8 @@ impl<'a> Ctx<'a> {
         }
 
         let (bx, bw, bh) = (x + ml, bl + pl + width + pr + br, bottom - top);
-        let rects = decor(s, (bx, top, bw, bh), [false; 2]);
+        let img = self.background_image(s);
+        let rects = decor(s, (bx, top, bw, bh), [false; 2], img);
         for (slot, rect) in self.items[deco..deco + reserved].iter_mut().zip(rects) {
             *slot = rect;
         }
@@ -1314,24 +1364,36 @@ impl<'a> Ctx<'a> {
     }
 
     /// Loads an `<img>` and sizes it to fit `avail` width and the page height.
+    /// Index of the image at `src`, loaded once.
+    fn load_image(&mut self, src: &str) -> Option<usize> {
+        if let Some(known) = self.image_ids.get(src) {
+            return *known;
+        }
+        let loaded = image::data_uri(src)
+            .or_else(|| (self.resolve)(src))
+            .and_then(|bytes| image::decode(&bytes))
+            .map(|img| {
+                self.images.push(img);
+                self.images.len() - 1
+            });
+        self.image_ids.insert(src.to_owned(), loaded);
+        loaded
+    }
+
+    /// The `background-image` of `s` when it is a loadable URL, with its size in points.
+    fn background_image(&mut self, s: &Style) -> Option<(usize, f32, f32)> {
+        let crate::css::BgImage::Url(src) = s.background_image.as_deref()? else {
+            return None;
+        };
+        let index = self.load_image(src)?;
+        let img = self.images.get(index)?;
+        Some((index, img.width as f32 * 0.75, img.height as f32 * 0.75))
+    }
+
     fn image_box(&mut self, id: usize, avail: f32) -> Option<(usize, f32, f32)> {
         let dom = self.dom;
         let el = dom.element(id)?;
-        let src = el.attr("src")?;
-        let index = match self.image_ids.get(src) {
-            Some(known) => (*known)?,
-            None => {
-                let loaded = image::data_uri(src)
-                    .or_else(|| (self.resolve)(src))
-                    .and_then(|bytes| image::decode(&bytes))
-                    .map(|img| {
-                        self.images.push(img);
-                        self.images.len() - 1
-                    });
-                self.image_ids.insert(src.to_owned(), loaded);
-                loaded?
-            }
-        };
+        let index = self.load_image(el.attr("src")?)?;
         let img = self.images.get(index)?;
         // Pixels are CSS px.
         let (nw, nh) = (img.width as f32 * 0.75, img.height as f32 * 0.75);
@@ -1548,6 +1610,7 @@ impl<'a> Ctx<'a> {
                     || mr != 0.0
                     || s.box_shadow.is_some()
                     || s.outline.1 != BorderStyle::None
+                    || s.background_image.is_some()
                     || (s.background.is_some()
                         && s.border_radius.iter().any(|r| *r != Size::Pt(0.0)));
                 // A boxed element draws its own background, under its text.
@@ -1813,7 +1876,7 @@ impl<'a> Ctx<'a> {
     /// follows; returns the first.
     fn reserve_decor(&mut self, node: usize) -> usize {
         let at = self.items.len();
-        let n = decor(self.style(node), (0.0, 0.0, 0.0, 0.0), [false; 2]).len();
+        let n = decor(self.style(node), (0.0, 0.0, 0.0, 0.0), [false; 2], None).len();
         let none = Item::Rect {
             x: 0.0,
             y: 0.0,
@@ -1854,15 +1917,17 @@ impl<'a> Ctx<'a> {
         let [bt, _, bb, _] = s.border_width;
         let top = baseline - asc * em - pad(0) - bt;
         let bottom = baseline + desc * em + pad(2) + bb;
+        let img = self.background_image(s);
         let items = decor(
             s,
             (x, top, (end - x).max(0.0), bottom - top),
             [!own_left, !closed],
+            img,
         );
         // Cutting edges never adds items, but stay inside the reservation.
         let n = items
             .len()
-            .min(decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2]).len());
+            .min(decor(s, (0.0, 0.0, 0.0, 0.0), [false; 2], None).len());
         if let Some(slots) = self.items.get_mut(at..at + n) {
             for (slot, item) in slots.iter_mut().zip(items) {
                 *slot = item;
@@ -2500,7 +2565,13 @@ fn transform(text: &str, t: TextTransform, word_start: bool) -> std::borrow::Cow
 /// Background and border items of a box styled `s` with border box
 /// `(x, y, w, h)`. `cut` drops the left and right edge, border and corners,
 /// where an inline box breaks across lines.
-fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<Item> {
+/// `img`: the loaded `background-image` with its natural size.
+fn decor(
+    s: &Style,
+    (x, y, w, h): (f32, f32, f32, f32),
+    cut: [bool; 2],
+    img: Option<(usize, f32, f32)>,
+) -> Vec<Item> {
     let mut widths = s.border_width;
     let mut radii = if s.border_radius.iter().any(|r| *r != Size::Pt(0.0)) {
         corner_radii(s.border_radius, w, h)
@@ -2568,6 +2639,38 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
             }
         });
     }
+    if let Some(bg) = &s.background_image {
+        let [bt, br, bb, bl] = widths;
+        let area = (
+            x + bl,
+            y + bt,
+            (w - bl - br).max(0.0),
+            (h - bt - bb).max(0.0),
+        );
+        let fill = background_fill(s, bg, area, img);
+        // One item whatever the geometry: decor reserves by style alone.
+        out.push(match fill {
+            Some((fill, alpha)) => Item::Background {
+                x,
+                y,
+                w,
+                h,
+                radii,
+                fill,
+                alpha,
+            },
+            None => Item::Rect {
+                x,
+                y,
+                w: 0.0,
+                h: 0.0,
+                color: Color {
+                    a: 0,
+                    ..Color::BLACK
+                },
+            },
+        });
+    }
     if ring {
         out.push(Item::Round {
             x,
@@ -2601,6 +2704,147 @@ fn decor(s: &Style, (x, y, w, h): (f32, f32, f32, f32), cut: [bool; 2]) -> Vec<I
 /// The `outline` of the border box `(x, y, w, h)`: outside it by the
 /// offset, on no cut side.
 /// ponytail: painted with the box's background, under the content, not over it
+/// How `bg` paints the padding box `area` of a box styled `s`.
+fn background_fill(
+    s: &Style,
+    bg: &crate::css::BgImage,
+    (ax, ay, aw, ah): (f32, f32, f32, f32),
+    img: Option<(usize, f32, f32)>,
+) -> Option<(Fill, u8)> {
+    use crate::css::{BgImage, BgSize, GradientDir};
+    let along = |v: Length, total: f32| match v {
+        Length::Pt(p) => Some(p),
+        Length::Percent(p) => Some(p * total / 100.0),
+        Length::Em(e) | Length::Rem(e) => Some(e * s.font_size),
+        Length::Auto => None,
+    };
+    match bg {
+        BgImage::Url(_) => {
+            let (image, nw, nh) = img?;
+            if nw <= 0.0 || nh <= 0.0 {
+                return None;
+            }
+            let (tw, th) = match s.background_size {
+                BgSize::Cover | BgSize::Contain => {
+                    let (kx, ky) = (aw / nw, ah / nh);
+                    let k = if s.background_size == BgSize::Cover {
+                        kx.max(ky)
+                    } else {
+                        kx.min(ky)
+                    };
+                    (nw * k, nh * k)
+                }
+                BgSize::Fixed(w, h) => match (along(w, aw), along(h, ah)) {
+                    (Some(w), Some(h)) => (w, h),
+                    (Some(w), None) => (w, w * nh / nw),
+                    (None, Some(h)) => (h * nw / nh, h),
+                    (None, None) => (nw, nh),
+                },
+            };
+            // A repeating tile is at least a hundredth of the area, so a viewer
+            // never draws millions of them.
+            let tw = if s.background_repeat[0] {
+                tw.max(aw / 100.0)
+            } else {
+                tw
+            };
+            let th = if s.background_repeat[1] {
+                th.max(ah / 100.0)
+            } else {
+                th
+            };
+            if !(tw > 0.01 && th > 0.01 && tw.is_finite() && th.is_finite()) {
+                return None;
+            }
+            let pos = |p: Size, free: f32| match p {
+                Size::Pt(v) => v,
+                Size::Percent(p) => free * p / 100.0,
+                Size::Auto => 0.0,
+            };
+            let [px, py] = s.background_position;
+            let tile = [ax + pos(px, aw - tw), ay + pos(py, ah - th), tw, th];
+            Some((
+                Fill::Image {
+                    image,
+                    tile,
+                    repeat: s.background_repeat,
+                },
+                255,
+            ))
+        }
+        BgImage::Linear { dir, stops } => {
+            // CSS Images 3 §3.1: the line runs through the center, long
+            // enough that the corners get the end colors.
+            let (dx, dy) = match *dir {
+                GradientDir::Angle(a) => (a.to_radians().sin(), -a.to_radians().cos()),
+                GradientDir::Corner(sx, sy) => {
+                    let n = aw.hypot(ah).max(f32::EPSILON);
+                    (sx * ah / n, sy * aw / n)
+                }
+            };
+            let len = (aw * dx).abs() + (ah * dy).abs();
+            let (cx, cy) = (ax + aw / 2.0, ay + ah / 2.0);
+            let line = [
+                cx - dx * len / 2.0,
+                cy - dy * len / 2.0,
+                cx + dx * len / 2.0,
+                cy + dy * len / 2.0,
+            ];
+            // Missing positions: 0 and 1 at the ends, evenly spaced between.
+            let mut at: Vec<Option<f32>> = stops
+                .iter()
+                .map(|(_, p)| {
+                    p.and_then(|p| along(p, len))
+                        .map(|v| v / len.max(f32::EPSILON))
+                })
+                .collect();
+            let last = at.len().saturating_sub(1);
+            if let Some(first) = at.first_mut() {
+                first.get_or_insert(0.0);
+            }
+            if let Some(end) = at.get_mut(last) {
+                end.get_or_insert(1.0);
+            }
+            let mut out: Vec<(f32, Color)> = Vec::with_capacity(at.len());
+            let mut i = 0;
+            while i < at.len() {
+                let prev = out.last().map_or(0.0, |p| p.0);
+                if let Some(Some(t)) = at.get(i) {
+                    let c = stops.get(i).map_or(Color::BLACK, |s| s.0);
+                    out.push((t.max(prev), c));
+                    i += 1;
+                    continue;
+                }
+                // A run of unplaced stops up to the next placed one.
+                let j = (i..at.len())
+                    .find(|&j| at.get(j).is_some_and(Option::is_some))
+                    .unwrap_or(last);
+                let next = at.get(j).copied().flatten().unwrap_or(1.0).max(prev);
+                let n = (j - i + 1) as f32;
+                for k in i..j {
+                    let c = stops.get(k).map_or(Color::BLACK, |s| s.0);
+                    out.push((prev + (next - prev) * (k - i + 1) as f32 / n, c));
+                }
+                i = j;
+            }
+            // ponytail: stops of different alpha draw opaque; one shared alpha applies to the whole
+            let alpha = out.first().map_or(255, |s| s.1.a);
+            let alpha = if out.iter().all(|s| s.1.a == alpha) {
+                alpha
+            } else {
+                255
+            };
+            Some((
+                Fill::Linear {
+                    line,
+                    stops: Rc::from(out),
+                },
+                alpha,
+            ))
+        }
+    }
+}
+
 fn outline(
     out: &mut Vec<Item>,
     s: &Style,
@@ -3531,6 +3775,45 @@ mod tests {
         let styled = style::cascade(&dom, &|_| None);
         let resolve = |s: &str| (s == "a.jpg").then(|| jpeg.to_vec());
         layout(&dom, &styled.styles, &fonts, width, page_h, &resolve)
+    }
+
+    #[test]
+    fn background_images() {
+        let l = with_images(
+            "<body style='margin: 0'><div style='width: 100pt; height: 50pt; border: 2pt solid; \
+             background: url(a.jpg) no-repeat right bottom / 50pt'></div>\
+             <div style='height: 40pt; background-image: linear-gradient(to right, red, lime 25%, blue)'></div>\
+             <div style='height: 10pt; background: url(missing.png), linear-gradient(45deg, red)'></div>",
+            200.0,
+            f32::INFINITY,
+        );
+        let bgs: Vec<_> = l
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Background {
+                    x, y, w, h, fill, ..
+                } => Some(([*x, *y, *w, *h], fill.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bgs.len(), 2, "{bgs:?}");
+        // Painted over the border box, tiled from the padding box's bottom right.
+        assert_eq!(bgs[0].0, [0.0, 0.0, 104.0, 54.0]);
+        let Fill::Image { tile, repeat, .. } = &bgs[0].1 else {
+            panic!("{:?}", bgs[0].1)
+        };
+        assert_eq!((*tile, *repeat), ([52.0, 27.0, 50.0, 25.0], [false, false]));
+        let Fill::Linear { line, stops } = &bgs[1].1 else {
+            panic!("{:?}", bgs[1].1)
+        };
+        let want = [0.0, 74.0, 200.0, 74.0];
+        assert!(
+            line.iter().zip(want).all(|(a, b)| (a - b).abs() < 0.01),
+            "{line:?}"
+        );
+        let at: Vec<f32> = stops.iter().map(|s| s.0).collect();
+        assert_eq!(at, [0.0, 0.25, 1.0]);
     }
 
     fn images(l: &Layout) -> Vec<(f32, f32, f32, f32)> {

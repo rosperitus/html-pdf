@@ -12,6 +12,7 @@ use miniz_oxide::deflate::compress_to_vec_zlib;
 use crate::css::Color;
 use crate::font::{Font, KernCache};
 use crate::image::Image;
+use crate::layout::Fill;
 use crate::subset;
 
 pub struct Document<'f> {
@@ -21,6 +22,10 @@ pub struct Document<'f> {
     outline: Vec<Bookmark>,
     /// Alpha values used; each becomes an ExtGState `/GA<alpha>`.
     alphas: BTreeSet<u8>,
+    /// Image background tiles, `/P<n>`: image and pattern matrix.
+    patterns: Vec<(usize, [f32; 6])>,
+    /// Gradient shading dictionaries, `/Sh<n>`.
+    shadings: Vec<String>,
     kerns: KernCache,
 }
 
@@ -101,6 +106,8 @@ impl<'f> Document<'f> {
             pages: Vec::new(),
             outline: Vec::new(),
             alphas: BTreeSet::new(),
+            patterns: Vec::new(),
+            shadings: Vec::new(),
             kerns: KernCache::new(),
         }
     }
@@ -363,6 +370,69 @@ impl<'f> Document<'f> {
         }
     }
 
+    /// Paints a `background-image` inside the rounded rectangle `x, y, w, h`.
+    pub fn background(
+        &mut self,
+        (x, y, w, h): (f32, f32, f32, f32),
+        radii: [f32; 4],
+        fill: &Fill,
+        alpha: u8,
+    ) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
+        let ph = page.height;
+        let paint = match fill {
+            Fill::Image {
+                image,
+                tile: [tx, ty, tw, th],
+                repeat,
+            } => {
+                // The box, narrowed to the tile along an axis that does not repeat.
+                let (mut x0, mut y0, mut x1, mut y1) = (x, y, x + w, y + h);
+                if !repeat[0] {
+                    (x0, x1) = (x0.max(*tx), x1.min(tx + tw));
+                }
+                if !repeat[1] {
+                    (y0, y1) = (y0.max(*ty), y1.min(ty + th));
+                }
+                if *image >= self.images.len() || x1 <= x0 || y1 <= y0 {
+                    return;
+                }
+                let n = self.patterns.len();
+                self.patterns
+                    .push((*image, [*tw, 0.0, 0.0, *th, *tx, ph - ty - th]));
+                format!(
+                    "/Pattern cs /P{n} scn {} {} {} {} re f",
+                    num(x0),
+                    num(ph - y1),
+                    num(x1 - x0),
+                    num(y1 - y0)
+                )
+            }
+            Fill::Linear { line, stops } => {
+                let n = self.shadings.len();
+                let [x0, y0, x1, y1] = *line;
+                self.shadings.push(format!(
+                    "<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [{} {} {} {}] /Domain [0 100] /Extend [true true] /Function {} >>",
+                    num(x0),
+                    num(ph - y0),
+                    num(x1),
+                    num(ph - y1),
+                    gradient_function(stops)
+                ));
+                format!("/Sh{n} sh")
+            }
+        };
+        page.content.push_str("q ");
+        rounded_path(&mut page.content, ph, x, y, w, h, radii);
+        page.content.push_str("W n ");
+        if alpha != page.alpha {
+            set_alpha(&mut page.content, alpha, &mut self.alphas);
+        }
+        let _ = writeln!(page.content, "{paint} Q");
+    }
+
     pub fn finish(self) -> Vec<u8> {
         let mut w = Writer::default();
         w.out.extend_from_slice(b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n");
@@ -416,6 +486,16 @@ impl<'f> Document<'f> {
         let images: String = (0..self.images.len())
             .map(|i| format!("/Im{i} {} 0 R ", image_base + 2 * i))
             .collect();
+        let pattern_base = outline_root + 1 + self.outline.len();
+        let patterns: String = (0..self.patterns.len())
+            .map(|i| format!("/P{i} {} 0 R ", pattern_base + i))
+            .collect();
+        let shadings: String = self
+            .shadings
+            .iter()
+            .enumerate()
+            .map(|(i, d)| format!("/Sh{i} {d} "))
+            .collect();
         let states: String = self
             .alphas
             .iter()
@@ -426,7 +506,19 @@ impl<'f> Document<'f> {
             .collect();
         w.obj(
             3,
-            &format!("<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> >>"),
+            &format!(
+                "<< /Font << {fonts}>> /XObject << {images}>> /ExtGState << {states}>> {}{}>>",
+                if patterns.is_empty() {
+                    String::new()
+                } else {
+                    format!("/Pattern << {patterns}>> ")
+                },
+                if shadings.is_empty() {
+                    String::new()
+                } else {
+                    format!("/Shading << {shadings}>> ")
+                },
+            ),
         );
 
         // Object numbers of unused fonts stay free in the xref table.
@@ -497,8 +589,81 @@ impl<'f> Document<'f> {
             write_outline(&mut w, outline_root, &self.outline, dest);
         }
 
+        // Each tile is the image in a unit square, scaled and placed by the matrix.
+        for (i, (image, m)) in self.patterns.iter().enumerate() {
+            let m: Vec<String> = m.iter().map(|v| num(*v).to_string()).collect();
+            w.stream(
+                pattern_base + i,
+                &format!(
+                    "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1 1] /XStep 1 /YStep 1 /Matrix [{}] /Resources << /XObject << /Im{image} {} 0 R >> >>",
+                    m.join(" "),
+                    image_base + 2 * image
+                ),
+                format!("/Im{image} Do").as_bytes(),
+            );
+        }
+
         w.finish()
     }
+}
+
+/// A function over 0..100 through the gradient `stops` (positions 0..1):
+/// a stitching of linear pieces, one per pair of stops apart.
+fn gradient_function(stops: &[(f32, Color)]) -> String {
+    let rgb = |c: Color| {
+        let ch = |v: u8| num(f32::from(v) / 255.0);
+        format!("[{} {} {}]", ch(c.r), ch(c.g), ch(c.b))
+    };
+    let mut points: Vec<(f32, Color)> = stops
+        .iter()
+        .map(|&(t, c)| ((t * 100.0).clamp(0.0, 100.0), c))
+        .collect();
+    let (Some(&(t0, c0)), Some(&(t1, c1))) = (points.first(), points.last()) else {
+        return format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 {0} /C1 {0} /N 1 >>",
+            rgb(Color::BLACK)
+        );
+    };
+    if t0 > 0.0 {
+        points.insert(0, (0.0, c0));
+    }
+    if t1 < 100.0 {
+        points.push((100.0, c1));
+    }
+    let pieces: Vec<(f32, Color, Color)> = points
+        .windows(2)
+        .filter_map(|p| match p {
+            [(a, ca), (b, cb)] if b - a >= 0.01 => Some((*a, *ca, *cb)),
+            _ => None,
+        })
+        .collect();
+    if pieces.is_empty() {
+        return format!(
+            "<< /FunctionType 2 /Domain [0 1] /C0 {0} /C1 {0} /N 1 >>",
+            rgb(c1)
+        );
+    }
+    let functions: String = pieces
+        .iter()
+        .map(|(_, a, b)| {
+            format!(
+                "<< /FunctionType 2 /Domain [0 1] /C0 {} /C1 {} /N 1 >> ",
+                rgb(*a),
+                rgb(*b)
+            )
+        })
+        .collect();
+    let bounds: Vec<String> = pieces
+        .iter()
+        .skip(1)
+        .map(|p| num(p.0).to_string())
+        .collect();
+    let encode = "0 1 ".repeat(pieces.len());
+    format!(
+        "<< /FunctionType 3 /Domain [0 100] /Functions [{functions}] /Bounds [{}] /Encode [{}] >>",
+        bounds.join(" "),
+        encode.trim_end()
+    )
 }
 
 fn set_alpha(content: &mut String, a: u8, alphas: &mut BTreeSet<u8>) {
@@ -897,6 +1062,27 @@ mod tests {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn gradients() {
+        let c = |r| Color {
+            r,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        // Stops inside 0..1 get flat ends; a repeated position makes a hard edge.
+        let f = gradient_function(&[(0.2, c(0)), (0.5, c(255)), (0.5, c(0)), (0.8, c(255))]);
+        assert_eq!(f.matches("/FunctionType 2").count(), 4, "{f}");
+        assert!(f.contains("/Bounds [20 50 80]"), "{f}");
+        assert!(gradient_function(&[(0.3, c(255)), (0.3, c(0))]).contains("/Bounds [30]"));
+        // All stops at the end: one flat piece of the first color.
+        let flat = gradient_function(&[(1.0, c(9)), (1.0, c(0))]);
+        assert!(
+            flat.contains("/Bounds []") && flat.matches("/FunctionType 2").count() == 1,
+            "{flat}"
+        );
     }
 
     #[test]
