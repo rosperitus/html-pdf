@@ -4599,6 +4599,26 @@ mod tests {
     }
 
     #[test]
+    fn ruby_annotations() {
+        let l = lay(
+            &format!("{BODY}a <ruby>base<rp>(</rp><rt>note</rt><rp>)</rp>x<rt>y</rt></ruby> b"),
+            300.0,
+        );
+        let t = texts(&l);
+        let at = |s: &str| t.iter().find(|t| t.2 == s).copied().unwrap();
+        let (a, base, note, b) = (at("a "), at("base"), at("note"), at(" b"));
+        // The base on the line, the note above it, both centered; no parentheses.
+        assert!(
+            (a.1 - base.1).abs() < 0.01 && (base.1 - b.1).abs() < 0.01,
+            "{t:?}"
+        );
+        assert!(note.1 < base.1 - 5.0, "{t:?}");
+        assert!(note.0 > base.0, "{t:?}");
+        assert!(!t.iter().any(|t| t.2.contains('(')), "{t:?}");
+        assert!(at("y").0 > base.0 && at("x").1 == base.1, "{t:?}");
+    }
+
+    #[test]
     fn form_controls() {
         let l = lay(
             &format!(

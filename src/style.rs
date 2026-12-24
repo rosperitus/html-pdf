@@ -308,6 +308,7 @@ pub struct Styled {
 /// to `styled.styles`.
 pub fn insert_pseudos(dom: &mut Dom, styled: &mut Styled, targets: &Targets) {
     form_controls(dom, &mut styled.styles);
+    ruby(dom, &mut styled.styles);
     footnotes(dom, &mut styled.styles);
     let (letters, pseudos): (Vec<_>, Vec<_>) = std::mem::take(&mut styled.pseudos)
         .into_iter()
@@ -462,6 +463,105 @@ fn form_controls(dom: &mut Dom, styles: &mut Vec<Style>) {
                 &format!("display: block; height: 7px; background-color: #333; {round}"),
             );
             push_node(dom, styles, el_data("::check"), id, &check);
+        }
+    }
+}
+
+/// Lays each base of a `<ruby>` and its `<rt>` out as an inline block: the
+/// annotation small and centered above, the base on the line (HTML §4.5.10).
+/// `<rp>` fallback parentheses stay hidden.
+/// ponytail: `<rtc>` and `ruby-position` are not supported; annotations sit above
+fn ruby(dom: &mut Dom, styles: &mut Vec<Style>) {
+    let rem = styles.get(html::HTML).map_or(12.0, |s| s.font_size);
+    let rubies: Vec<usize> = (0..dom.nodes.len())
+        .filter(|&id| dom.element(id).is_some_and(|e| e.tag == "ruby"))
+        .collect();
+    for id in rubies {
+        let Some(own) = styles
+            .get(id)
+            .filter(|s| s.display != Display::None)
+            .cloned()
+        else {
+            continue;
+        };
+        let style_of = |parent: &Style, css: &str| {
+            let mut decls = Vec::new();
+            css::parse_decls(css, &mut decls);
+            let refs: Vec<&Decl> = decls.iter().map(|(d, _)| d).collect();
+            computed(parent, &refs, rem)
+        };
+        let children = dom
+            .nodes
+            .get(id)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+        // Base nodes up to each <rt>, and the <rt>.
+        let mut pairs: Vec<(Vec<usize>, Option<usize>)> = vec![(Vec::new(), None)];
+        for c in children {
+            match dom.element(c).map(|e| e.tag.as_str()) {
+                Some("rt") => {
+                    if let Some(last) = pairs.last_mut() {
+                        last.1 = Some(c);
+                    }
+                    pairs.push((Vec::new(), None));
+                }
+                Some("rp") => {}
+                _ => {
+                    if let Some(last) = pairs.last_mut() {
+                        last.0.push(c);
+                    }
+                }
+            }
+        }
+        let pair_style = style_of(
+            &own,
+            "display: inline-block; text-align: center; text-indent: 0",
+        );
+        let mut kept = Vec::new();
+        for (base, rt) in pairs {
+            let Some(rt) = rt else {
+                kept.extend(base);
+                continue;
+            };
+            let pair = push_node(dom, styles, el_data("::ruby"), id, &pair_style);
+            let text = style_of(
+                &pair_style,
+                "display: block; font-size: 50%; line-height: 1.1",
+            );
+            let under = style_of(&pair_style, "display: block");
+            for (kids, style) in [(vec![rt], text), (base, under)] {
+                let block = push_node(dom, styles, el_data("::ruby-row"), pair, &style);
+                if kids == [rt] {
+                    // Text nodes hold their parent's style: they change with it.
+                    // ponytail: elements inside <rt> keep their full size
+                    let small = style_of(&style, "display: inline");
+                    let texts: Vec<usize> = dom
+                        .nodes
+                        .get(rt)
+                        .map(|n| n.children.clone())
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|&c| dom.element(c).is_none())
+                        .collect();
+                    for n in std::iter::once(rt).chain(texts) {
+                        if let Some(s) = styles.get_mut(n) {
+                            *s = small.clone();
+                        }
+                    }
+                }
+                for &k in &kids {
+                    if let Some(n) = dom.nodes.get_mut(k) {
+                        n.parent = Some(block);
+                    }
+                }
+                if let Some(b) = dom.nodes.get_mut(block) {
+                    b.children = kids;
+                }
+            }
+            kept.push(pair);
+        }
+        if let Some(n) = dom.nodes.get_mut(id) {
+            n.children = kept;
         }
     }
 }

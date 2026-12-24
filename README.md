@@ -193,6 +193,9 @@ letter and the punctuation before it; with `float: left` and a large `font-size`
 drop cap. It inherits from the block, not from an inline element the letter sits in. Other
 pseudo-elements (`::first-line`) drop their rules.
 
+**Ruby.** `<ruby>` puts each `<rt>` annotation at half size, centered above its base, and hides
+`<rp>`. `<rtc>` and `ruby-position` are not supported.
+
 **Forms.** Controls print as they look in a browser at rest: `<input>` with its `value` or
 grey `placeholder` (dots for `password`), checkboxes and radio buttons filled when `checked`,
 buttons with their label, `<select>` with its `selected` (else first) option, and `<textarea>`
